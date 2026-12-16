@@ -4,15 +4,33 @@
 # scheduled tasks after 15 minutes, so a run ends 11 minutes after the task started by default, counting the steps
 # before the scraping (CSFD_MINUTES overrides it, e.g. when run as a daemon).
 # Speed: 5 requests/s with 8 parallel downloads (CSFD_RATE, CSFD_WORKERS).
+# A step that dies (killed by NFS, crashed) is written to the log and to the overview page, and the task still ends
+# with 0: the next run continues where it stopped, so NFS needn't mail "exited with no output and return code -1".
+# The end of the log is copied to log.txt next to the published export (secrets/csfd-export.md), readable without SSH.
 START=$(date +%s)
 cd "$(dirname "$0")" || exit 1
 mkdir -p "$HOME/logs"
 LOG="$HOME/logs/csfd-crawl.log"
+export PYTHONFAULTHANDLER=1
+echo "$(date) task start (pid $$; limits: cpu $(ulimit -t) s, memory $(ulimit -v), data $(ulimit -d))" >> "$LOG"
+python3 -m csfd.crawl publish-log "$LOG" >> "$LOG" 2>&1
 git pull -q --ff-only >> "$LOG" 2>&1 || echo "$(date) git pull failed, running the current code" >> "$LOG"
 python3 -m pip install -q --user -r requirements.txt >> "$LOG" 2>&1
 sh deploy-web.sh >> "$LOG" 2>&1
 # Each preparation step gets a time limit, so a slow one can't take the whole scheduled task from the scraping.
-limit() { if command -v timeout >/dev/null; then timeout "$@"; else shift; "$@"; fi; }
+# A step ended by a signal (other than the time limit's SIGTERM, which timeout turns into 124) goes to the log and the
+# overview page with the step's name, e.g. "film-stats".
+died() {
+  echo "$(date) step $1 killed by signal $2 after $3 s" >> "$LOG"
+  python3 -m csfd.crawl note-error "$1" "killed by signal $2 after $3 s (no traceback: see the log)" >> "$LOG" 2>&1
+}
+limit() {
+  STEP_START=$(date +%s)
+  if command -v timeout >/dev/null; then timeout "$@"; else shift; "$@"; fi
+  STATUS=$?
+  [ "$STATUS" -gt 128 ] && died "$5" $((STATUS - 128)) $(( $(date +%s) - STEP_START ))
+  return 0
+}
 limit 150 python3 -m csfd.crawl prioritize priority-users.txt --rescrape-hours 24 --fans-max-age-hours 24 >> "$LOG" 2>&1
 limit 420 python3 -m csfd.crawl film-stats --max-age-hours 4 --retry-hours 1 --seconds 300 >> "$LOG" 2>&1
 limit 180 python3 -m csfd.crawl genres --max-age-hours 168 >> "$LOG" 2>&1
@@ -23,7 +41,13 @@ limit 120 python3 -m csfd.crawl film-genres --pages 400 --seconds 60 --rate "${C
 limit 240 python3 -m csfd.crawl publish-export --max-age-hours 168 --seconds 150 >> "$LOG" 2>&1
 LEFT=$(( ${CSFD_MINUTES:-11} * 60 - $(date +%s) + START ))
 if [ "$LEFT" -lt 60 ]; then
-  echo "$(date) no time left for scraping after the preparation steps" >> "$LOG"
+  echo "$(date) no time left for scraping after the preparation steps; task end" >> "$LOG"
   exit 0
 fi
-exec python3 -m csfd.crawl run --minutes "$(( LEFT / 60 ))" --rate "${CSFD_RATE:-5}" --workers "${CSFD_WORKERS:-8}" >> "$LOG" 2>&1
+# Not exec: so the shell sees how the scraping ended.
+STEP_START=$(date +%s)
+python3 -m csfd.crawl run --minutes "$(( LEFT / 60 ))" --rate "${CSFD_RATE:-5}" --workers "${CSFD_WORKERS:-8}" >> "$LOG" 2>&1
+STATUS=$?
+[ "$STATUS" -gt 128 ] && died run $((STATUS - 128)) $(( $(date +%s) - STEP_START ))
+echo "$(date) task end (scraping exit status $STATUS)" >> "$LOG"
+exit 0

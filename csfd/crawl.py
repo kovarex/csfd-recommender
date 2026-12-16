@@ -5,9 +5,11 @@ Users are processed in this order: users added by hand or interrupted earlier, t
 
 import argparse
 import configparser
+import faulthandler
 import logging
 import os
 import signal
+import sys
 import threading
 import traceback
 import time
@@ -217,6 +219,15 @@ def main():
                             help="every this many days, scrape the listed users and their fans again from scratch, "
                                  "which also catches ratings changed far back in the list or deleted")
     sub.add_parser("stats", help="show what is in the database")
+    publish_log = sub.add_parser("publish-log", help="copy the end of the crawl log next to the published export, "
+                                                     "so it can be read without SSH")
+    publish_log.add_argument("log", help="the log file")
+    publish_log.add_argument("--lines", type=int, default=400)
+    publish_log.add_argument("--public-dir", default="/home/public")
+    note_error = sub.add_parser("note-error", help="save an error of a step for the overview page (run-crawl.sh "
+                                                   "uses it when a step was killed)")
+    note_error.add_argument("step")
+    note_error.add_argument("message")
     genres_parser = sub.add_parser("genres", help="download film genres from Wikidata into the film_genres table")
     genres_parser.add_argument("--max-age-hours", type=float, default=0,
                                help="only download when the last download is older than this")
@@ -249,7 +260,15 @@ def main():
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    # A step killed by NFS left no trace in the log ("exited with no output and return code -1"); a crash or the CPU
+    # time limit (SIGXCPU) now writes where every thread was before the process ends.
+    faulthandler.enable(all_threads=True)
+    if hasattr(signal, "SIGXCPU"):
+        faulthandler.register(signal.SIGXCPU, all_threads=True, chain=True)
     config = load_config(args.config)
+    if args.command in ("publish-log", "note-error"):
+        run_command(args, config)
+        return
     if args.command != "run":
         # The time limit in run-crawl.sh stops a step with SIGTERM, which would end Python without the error report
         # below; as an exception it is reported with the place it stopped at.
@@ -420,6 +439,20 @@ def run_command(args, config):
                 print(f"Export published in {base}/current.")
             else:
                 print("Export continues in the next run.")
+    elif args.command == "publish-log":
+        base = os.path.join(args.public_dir, "data", export.published_name(config["scrape_do"]["token"]))
+        with open(args.log, "rb") as f:
+            # Only the end: the log grows for weeks.
+            start = max(0, os.path.getsize(args.log) - 300 * args.lines)
+            f.seek(start)
+            lines = f.read().decode("utf-8", "replace").splitlines(keepends=True)[1 if start else 0:][-args.lines:]
+        os.makedirs(base, exist_ok=True)
+        with open(os.path.join(base, "log.txt.new"), "w", encoding="utf-8") as f:
+            f.writelines(line.replace(config["scrape_do"]["token"], "<token>") for line in lines)
+        os.replace(os.path.join(base, "log.txt.new"), os.path.join(base, "log.txt"))
+    elif args.command == "note-error":
+        db.set_state(db.connect(config), f"error_{args.step}",
+                     f"{time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}: {args.message}"[:255])
     elif args.command == "stats":
         connection = db.connect(config)
         db.create_schema(connection)
