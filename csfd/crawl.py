@@ -8,6 +8,7 @@ import configparser
 import faulthandler
 import logging
 import os
+import resource
 import signal
 import sys
 import threading
@@ -21,6 +22,11 @@ from .parse import FilmPage, NotRatingsPage, parse_fanclub, parse_film_page, par
 
 DEFAULT_CONFIG = os.path.expanduser("~/csfd-config.ini")
 log = logging.getLogger("csfd")
+
+
+def cpu_seconds():
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    return usage.ru_utime + usage.ru_stime
 
 
 class StopCrawl(Exception):
@@ -43,6 +49,10 @@ class Crawler:
         self.stop_reason = None
         self.nothing_left = False
         self.deadline = None
+        # NFS scheduled tasks may use 120 s of CPU per process (ulimit -t), then the process is killed by SIGXCPU and
+        # NFS mails "return code -1"; the run stops by itself a little before that.
+        limit = resource.getrlimit(resource.RLIMIT_CPU)[0]
+        self.cpu_limit = None if limit == resource.RLIM_INFINITY else limit - int(crawl.get("cpu_reserve", 20))
 
     def run(self, minutes):
         self.deadline = time.monotonic() + minutes * 60
@@ -93,6 +103,9 @@ class Crawler:
         if self.stop_reason:
             return True
         if time.monotonic() > self.deadline:
+            return True
+        if self.cpu_limit is not None and cpu_seconds() > self.cpu_limit:
+            self.stop_reason = "CPU time limit"
             return True
         remaining = self.fetcher.credits_remaining
         if remaining is not None and remaining < self.min_credits:
@@ -152,7 +165,8 @@ class Crawler:
                 page_number += 1
         except NotFound:
             db.finish_user(connection, user_id, db.MISSING)
-            self.count_missing(+1)
+            if not priority:
+                self.count_missing(+1)
             return
         except Blocked as e:
             db.release_user(connection, user_id)
@@ -170,7 +184,10 @@ class Crawler:
             db.release_user(connection, user_id)
             raise
         db.finish_user(connection, user_id, db.DONE)
-        self.count_missing(None)
+        # Only users found by going through the IDs end a streak of missing ones: the daily refresh of the priority
+        # users ended it too, so every day another 20,000 IDs past the last ČSFD user were tried (1 credit each).
+        if not priority:
+            self.count_missing(None)
         with self.stats_lock:
             self.stats["users"] += 1
 

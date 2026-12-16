@@ -1,6 +1,7 @@
 import configparser
 import os
 import tempfile
+import time
 import unittest
 import unittest.mock
 from datetime import date
@@ -265,6 +266,25 @@ class CrawlTest(unittest.TestCase):
         self.crawl(fetcher)
         self.assertIn(url(3), fetcher.urls)
         self.assertNotIn(url(2), fetcher.urls)
+
+    def test_refreshed_priority_user_does_not_restart_the_enumeration(self):
+        # IDs 1-3 are missing, so the enumeration stops (max_missing_streak 3); the daily refresh of a priority user
+        # then must not send it another 3 IDs further.
+        db.create_schema(self.connection)
+        db.prioritize_users(self.connection, [50])
+        self.crawl(FakeFetcher({url(50): ratings_page(50, 1, 1, [(100, "stars-5")])}))
+        db.prioritize_users(self.connection, [50], rescrape_hours=-1)
+        fetcher = FakeFetcher({url(50): ratings_page(50, 1, 1, [(101, "stars-5")])})
+        self.assertEqual(self.crawl(fetcher), "nothing left to scrape")
+        self.assertEqual(fetcher.urls, [url(50)])
+
+    def test_stops_before_the_cpu_time_limit(self):
+        crawler = Crawler(self.config, FakeFetcher({}))
+        crawler.cpu_limit = 0
+        crawler.deadline = time.monotonic() + 60
+        crawler.progress_saved = time.monotonic()
+        self.assertTrue(crawler.should_stop())
+        self.assertEqual(crawler.stop_reason, "CPU time limit")
 
     def test_refresh_stops_at_the_first_page_without_new_ratings(self):
         pages = {url(1, p): ratings_page(1, p, 3, [(100 + p, "stars-4")]) for p in (1, 2, 3)}
