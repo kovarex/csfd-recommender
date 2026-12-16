@@ -406,6 +406,8 @@ def save_genres(connection, film_genres):
         cursor.execute("DELETE n FROM film_genres_new n JOIN film_pages p ON p.film_id = n.film_id "
                        "WHERE n.genre <> 'antologie'")
         cursor.execute("INSERT IGNORE INTO film_genres_new (film_id, genre) SELECT film_id, genre FROM csfd_genres")
+        # Left behind by a run killed between the two statements, it made every later download fail.
+        cursor.execute("DROP TABLE IF EXISTS film_genres_old")
         cursor.execute("RENAME TABLE film_genres TO film_genres_old, film_genres_new TO film_genres")
         cursor.execute("DROP TABLE film_genres_old")
     set_state(connection, "genres_at", int(time.time()))
@@ -415,10 +417,13 @@ def save_genres(connection, film_genres):
 def films_without_genres(connection, min_ratings, limit):
     """Films with at least min_ratings ratings whose ČSFD page wasn't read yet, the best rated first: those are the
     ones the recommendations show at the top."""
-    return [row[0] for row in run_statement(
-        connection, "SELECT s.film_id FROM film_stats s LEFT JOIN film_pages p ON p.film_id = s.film_id "
-                    "WHERE s.rating_count >= %s AND p.film_id IS NULL ORDER BY s.average DESC LIMIT %s",
-        (min_ratings, limit))]
+    # Two plain reads and the difference in Python: the LEFT JOIN, sorted by the average, ran past the step's two
+    # minutes on NFS once most films had their page read (Dec 2026).
+    read = {row[0] for row in run_statement(connection, "SELECT film_id FROM film_pages")}
+    films = run_statement(connection, "SELECT film_id, average FROM film_stats WHERE rating_count >= %s",
+                          (min_ratings,))
+    films = sorted((row for row in films if row[0] not in read), key=lambda row: (-row[1], row[0]))
+    return [row[0] for row in films[:limit]]
 
 
 @reconnecting
