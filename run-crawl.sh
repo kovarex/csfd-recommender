@@ -1,8 +1,10 @@
 #!/bin/sh
 # Cron entry point (NFS Scheduled Task, every hour, as "me"): updates the code from GitHub, deploys the web pages,
-# refreshes film stats when they are older than 4 hours and genres (from Wikidata) weekly, then scrapes. NFS kills
-# scheduled tasks after 15 minutes, so a run ends 11 minutes after the task started by default, counting the steps
-# before the scraping (CSFD_MINUTES overrides it, e.g. when run as a daemon).
+# refreshes film stats when they are older than 4 hours and genres (from Wikidata) weekly, then scrapes. NFS ends a
+# scheduled task 10 minutes 10 seconds after its start (measured 16 Dec 2026: three tasks mailed "return code -1" at
+# exactly that time, the scraping still running), so the scraping ends 9 minutes after the task started by default,
+# counting the steps before it (CSFD_MINUTES overrides it, e.g. when run as a daemon). Every process may also use
+# only 120 s of CPU (the scraping stops itself before that).
 # Speed: 5 requests/s with 8 parallel downloads (CSFD_RATE, CSFD_WORKERS).
 # A step that dies (killed by NFS, crashed) is written to the log and to the overview page, and the task still ends
 # with 0: the next run continues where it stopped, so NFS needn't mail "exited with no output and return code -1".
@@ -24,11 +26,20 @@ died() {
   echo "$(date) step $1 killed by signal $2 after $3 s" >> "$LOG"
   python3 -m csfd.crawl note-error "$1" "killed by signal $2 after $3 s (no traceback: see the log)" >> "$LOG" 2>&1
 }
+# A step's limit is also cut to what is left of the task's 9 minutes, so NFS doesn't end the task in the middle of it.
 limit() {
   STEP_START=$(date +%s)
-  if command -v timeout >/dev/null; then timeout "$@"; else shift; "$@"; fi
+  SECONDS_LEFT=$(( ${CSFD_MINUTES:-9} * 60 - STEP_START + START ))
+  if [ "$SECONDS_LEFT" -lt 30 ]; then
+    echo "$(date) step $5 skipped, no time left" >> "$LOG"
+    return 0
+  fi
+  STEP_LIMIT=$1
+  shift
+  [ "$STEP_LIMIT" -gt "$SECONDS_LEFT" ] && STEP_LIMIT=$SECONDS_LEFT
+  if command -v timeout >/dev/null; then timeout "$STEP_LIMIT" "$@"; else "$@"; fi
   STATUS=$?
-  [ "$STATUS" -gt 128 ] && died "$5" $((STATUS - 128)) $(( $(date +%s) - STEP_START ))
+  [ "$STATUS" -gt 128 ] && died "$4" $((STATUS - 128)) $(( $(date +%s) - STEP_START ))
   return 0
 }
 limit 150 python3 -m csfd.crawl prioritize priority-users.txt --rescrape-hours 24 --fans-max-age-hours 24 >> "$LOG" 2>&1
@@ -39,7 +50,7 @@ limit 180 python3 -m csfd.crawl series-stats --max-age-hours 24 --seconds 100 >>
 limit 120 python3 -m csfd.crawl film-genres --pages 400 --seconds 60 --rate "${CSFD_RATE:-5}" --workers "${CSFD_WORKERS:-8}" >> "$LOG" 2>&1
 # The export for download (download-data.sh on the PC): weekly, written over runs in parts of two and a half minutes.
 limit 240 python3 -m csfd.crawl publish-export --max-age-hours 168 --seconds 150 >> "$LOG" 2>&1
-LEFT=$(( ${CSFD_MINUTES:-11} * 60 - $(date +%s) + START ))
+LEFT=$(( ${CSFD_MINUTES:-9} * 60 - $(date +%s) + START ))
 if [ "$LEFT" -lt 60 ]; then
   echo "$(date) no time left for scraping after the preparation steps; task end" >> "$LOG"
   exit 0
