@@ -54,7 +54,7 @@ Film counts and averages come from the `film_stats` table, rebuilt every 4 hours
    `/home/private/csfd-recommender/run-crawl.sh`, every hour.
 
 Deploying is pull-based: every hourly run first does `git pull`, so whatever is pushed to `master` is live within an hour.
-NFS kills scheduled tasks after 15 minutes, so each run scrapes for 12 minutes.
+NFS ends scheduled tasks 10 minutes 10 seconds after their start (Dec 2026) and allows 120 s of CPU per process, so each task ends after 9 minutes.
 The log goes to `~/logs/csfd-crawl.log`.
 
 ## Training the model
