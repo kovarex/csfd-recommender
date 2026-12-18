@@ -14,11 +14,21 @@ cd "$(dirname "$0")" || exit 1
 mkdir -p "$HOME/logs"
 LOG="$HOME/logs/csfd-crawl.log"
 export PYTHONFAULTHANDLER=1
-echo "$(date) task start (pid $$; limits: cpu $(ulimit -t) s, memory $(ulimit -v), data $(ulimit -d))" >> "$LOG"
-python3 -m csfd.crawl publish-log "$LOG" >> "$LOG" 2>&1
-git pull -q --ff-only >> "$LOG" 2>&1 || echo "$(date) git pull failed, running the current code" >> "$LOG"
-python3 -m pip install -q --user -r requirements.txt >> "$LOG" 2>&1
+# Everything the task writes goes to the log, the shell's own messages too (such as "Killed" when a command is
+# killed by NFS): NFS mails any output of a scheduled task, and problems are shown on the overview page instead.
+exec >> "$LOG" 2>&1
+echo "$(date) task start (pid $$; limits: cpu $(ulimit -t) s, memory $(ulimit -v), data $(ulimit -d))"
+python3 -m csfd.crawl publish-log "$LOG"
+# GitHub sometimes doesn't answer: git waited 5 minutes on 18 Dec 2026.
+timeout 60 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 pull -q --ff-only ||
+  echo "$(date) git pull failed, running the current code"
+# Only when requirements.txt changed: pip on every run costs CPU time and seconds.
+if [ ! -f "$HOME/.csfd-requirements" ] || ! cmp -s requirements.txt "$HOME/.csfd-requirements"; then
+  python3 -m pip install -q --user -r requirements.txt && cp requirements.txt "$HOME/.csfd-requirements"
+fi
 sh deploy-web.sh >> "$LOG" 2>&1
+# The stats rebuilds read in Python and use about a CPU second a second, so they read for 80 s a run and continue
+# in the next one: with 300 s they were killed by the 120 s CPU limit (SIGXCPU) before saving what they had read.
 # Each preparation step gets a time limit, so a slow one can't take the whole scheduled task from the scraping.
 # A step ended by a signal (other than the time limit's SIGTERM, which timeout turns into 124) goes to the log and the
 # overview page with the step's name, e.g. "film-stats".
@@ -43,9 +53,9 @@ limit() {
   return 0
 }
 limit 150 python3 -m csfd.crawl prioritize priority-users.txt --rescrape-hours 24 --fans-max-age-hours 24 >> "$LOG" 2>&1
-limit 420 python3 -m csfd.crawl film-stats --max-age-hours 4 --retry-hours 1 --seconds 300 >> "$LOG" 2>&1
+limit 420 python3 -m csfd.crawl film-stats --max-age-hours 4 --retry-hours 1 --seconds 80 >> "$LOG" 2>&1
 limit 180 python3 -m csfd.crawl genres --max-age-hours 168 >> "$LOG" 2>&1
-limit 180 python3 -m csfd.crawl series-stats --max-age-hours 24 --seconds 100 >> "$LOG" 2>&1
+limit 180 python3 -m csfd.crawl series-stats --max-age-hours 24 --seconds 80 >> "$LOG" 2>&1
 # Genres from ČSFD film pages (Wikidata lacks many, e.g. documentaries): for a minute a run, the best rated films first.
 limit 120 python3 -m csfd.crawl film-genres --pages 400 --seconds 60 --rate "${CSFD_RATE:-5}" --workers "${CSFD_WORKERS:-8}" >> "$LOG" 2>&1
 # The export for download (download-data.sh on the PC): weekly, written over runs in parts of two and a half minutes.
