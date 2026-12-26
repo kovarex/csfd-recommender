@@ -416,7 +416,12 @@ def run_command(args, config):
         if db.load_scan(path) or (time.time() - last >= args.max_age_hours * 3600
                                   and time.time() - tried >= args.retry_hours * 3600):
             started = time.time()
-            done = db.refresh_film_stats(connection, state_dir(config), args.seconds)
+            print("Database server:", db.server_report(connection), flush=True)
+            try:
+                done = db.refresh_film_stats(connection, state_dir(config), args.seconds)
+            except Exception:
+                print("Database server after the failure:", db.server_report(db.connect(config)), flush=True)
+                raise
             print(f"Film stats {'rebuilt' if done else 'read further, to be continued'} in {time.time() - started:.0f} s.")
     elif args.command == "series-stats":
         connection = db.connect(config)

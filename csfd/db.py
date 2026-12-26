@@ -153,6 +153,26 @@ def run_statement(connection, sql, params=None):
         return cursor.fetchall()
 
 
+@reconnecting
+def write_rows(connection, sql, rows):
+    """Writes the rows in one transaction. The sql is a REPLACE: a repeated call after a lost connection is harmless."""
+    connection.begin()
+    with connection.cursor() as cursor:
+        cursor.executemany(sql, rows)
+    connection.commit()
+
+
+def server_report(connection):
+    """How long the database server has been running (a short time after a lost connection: it restarted) and its
+    limits, for the log: there is no other way to see them without SSH."""
+    names = ("Uptime", "Aborted_clients", "version", "innodb_buffer_pool_size", "max_allowed_packet", "wait_timeout",
+             "net_read_timeout", "max_statement_time")
+    wanted = ", ".join(f"'{name}'" for name in names)
+    rows = (run_statement(connection, f"SHOW GLOBAL STATUS WHERE variable_name IN ({wanted})")
+            + run_statement(connection, f"SHOW GLOBAL VARIABLES WHERE variable_name IN ({wanted})"))
+    return ", ".join(f"{name} {value}" for name, value in rows)
+
+
 # film_stats' secondary indexes (as in schema.sql), built after the rows are written.
 # The count keys also hold the average, so the film list by average above a minimum count (FORCE INDEX in
 # web/index.php) reads the index alone: looking up 7 500 rows took 10 s on NFS.
@@ -282,39 +302,40 @@ def refresh_film_stats(connection, state_dir=None, seconds=0):
              *csfd.get(film_id, (None, None)))
             for film_id, count in sorted(counts.items())]
 
-    with connection.cursor() as cursor:
-        # Fail instead of waiting for a lock until NFS kills the task.
-        cursor.execute("SET SESSION lock_wait_timeout = 60")
-        progress("creating film_stats_new")
-        cursor.execute("DROP TABLE IF EXISTS film_stats_new")
-        cursor.execute("CREATE TABLE film_stats_new LIKE film_stats")
-        # Writing 150 k rows into the table with its four secondary indexes was stopped by the 5 minute limit on
-        # NFS. The rows go in by primary key in one transaction and the indexes are built afterwards, in one pass.
-        cursor.execute("SELECT DISTINCT index_name FROM information_schema.statistics WHERE table_schema=DATABASE() "
-                       "AND table_name='film_stats_new' AND index_name <> 'PRIMARY'")
-        keys = [row[0] for row in cursor.fetchall()]
-        cursor.execute("SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() "
-                       "AND table_name='film_stats_new' AND column_name='title'")
-        changes = [f"DROP KEY {key}" for key in keys]
-        if not cursor.fetchone():  # Added 26 Oct 2026; the swap below brings it to an existing database.
-            changes.append("ADD COLUMN title VARCHAR(300) NOT NULL DEFAULT ''")
-        if changes:
-            cursor.execute("ALTER TABLE film_stats_new " + ", ".join(changes))
-        connection.begin()
-        for start in range(0, len(rows), 10000):
-            progress(f"writing rows {start:,}/{len(rows):,}")
-            cursor.executemany("INSERT INTO film_stats_new (film_id, rating_count, average, kind, title, csfd_percent, "
+    def execute(sql):
+        # Fails instead of waiting for a lock until NFS kills the task (set again each time: a reconnect resets it).
+        run_statement(connection, "SET SESSION lock_wait_timeout = 60")
+        return run_statement(connection, sql)
+
+    progress("creating film_stats_new")
+    execute("DROP TABLE IF EXISTS film_stats_new")
+    execute("CREATE TABLE IF NOT EXISTS film_stats_new LIKE film_stats")
+    # Writing 150 k rows into the table with its four secondary indexes was stopped by the 5 minute limit on NFS. The
+    # rows go in by primary key and the indexes are built afterwards, in one pass. Every 10 000 rows are saved, so a
+    # lost connection (the end of several rebuilds in December 2026) repeats only the last ones.
+    keys = [row[0] for row in execute(
+        "SELECT DISTINCT index_name FROM information_schema.statistics WHERE table_schema=DATABASE() "
+        "AND table_name='film_stats_new' AND index_name <> 'PRIMARY'")]
+    changes = [f"DROP KEY {key}" for key in keys]
+    if not execute("SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() "
+                   "AND table_name='film_stats_new' AND column_name='title'"):
+        # Added 26 Oct 2026; the swap below brings it to an existing database.
+        changes.append("ADD COLUMN title VARCHAR(300) NOT NULL DEFAULT ''")
+    if changes:
+        execute("ALTER TABLE film_stats_new " + ", ".join(changes))
+    for start in range(0, len(rows), 10000):
+        progress(f"writing rows {start:,}/{len(rows):,}")
+        write_rows(connection, "REPLACE INTO film_stats_new (film_id, rating_count, average, kind, title, csfd_percent, "
                                "csfd_count) VALUES (%s, %s, %s, %s, %s, %s, %s)", rows[start:start + 10000])
-        connection.commit()
-        progress("building indexes")
-        cursor.execute("ALTER TABLE film_stats_new " + ", ".join(f"ADD KEY {key} ({columns})"
-                                                                for key, columns in FILM_STATS_KEYS.items()))
-        # The web's title search: LIKE over the films table took over a minute on NFS.
-        progress("building the search index")
-        cursor.execute("ALTER TABLE film_stats_new ADD FULLTEXT KEY title (title)")
-        progress("swapping tables")
-        cursor.execute("RENAME TABLE film_stats TO film_stats_old, film_stats_new TO film_stats")
-        cursor.execute("DROP TABLE film_stats_old")
+    progress("building indexes")
+    execute("ALTER TABLE film_stats_new " + ", ".join(f"ADD KEY {key} ({columns})"
+                                                      for key, columns in FILM_STATS_KEYS.items()))
+    # The web's title search: LIKE over the films table took over a minute on NFS.
+    progress("building the search index")
+    execute("ALTER TABLE film_stats_new ADD FULLTEXT KEY title (title)")
+    progress("swapping tables")
+    execute("RENAME TABLE film_stats TO film_stats_old, film_stats_new TO film_stats")
+    execute("DROP TABLE film_stats_old")
 
     # The kinds for the film list's filter, so the page doesn't count them on every load.
     per_kind = {}
