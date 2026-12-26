@@ -1,13 +1,14 @@
 .csfd-odhad {
   display: inline-block;
+  align-self: flex-start;
   margin-left: 6px;
   padding: 0 5px;
   border-radius: 8px;
   background: #ffe9a8;
   color: #4a3500;
-  font-size: 11px;
+  font-size: 12px !important;
   font-weight: bold;
-  line-height: 16px;
+  line-height: 17px !important;
   white-space: nowrap;
   vertical-align: middle;
   cursor: help;

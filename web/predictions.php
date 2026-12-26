@@ -8,13 +8,14 @@ require __DIR__ . '/lib.php';
 require __DIR__ . '/model.php';
 
 require_password();
+// Compressed when the browser takes it. (ob_gzhandler would clash with a server that has this turned on already.)
+ini_set('zlib.output_compression', '1');
 header('Content-Type: application/json; charset=utf-8');
 header('Access-Control-Allow-Origin: *');
 
 function answer(int $status, array $data): void
 {
   http_response_code($status);
-  ob_start('ob_gzhandler');
   echo json_encode($data, JSON_UNESCAPED_UNICODE);
   exit;
 }

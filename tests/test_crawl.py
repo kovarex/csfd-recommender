@@ -1,12 +1,17 @@
 import configparser
+import gzip
 import json
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
 import unittest
 import unittest.mock
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import date
 from decimal import Decimal
 
@@ -365,7 +370,7 @@ class CrawlTest(unittest.TestCase):
         self.assertEqual(self.query("SELECT LENGTH(slug) FROM films WHERE id=10"), ((600,),))
 
     def test_export_writes_every_rating(self):
-        import csv, gzip, tempfile
+        import csv
         from csfd import export
         db.create_schema(self.connection)
         pages = {url(1): ratings_page(1, 1, 1, [(100, "stars-5"), (102, "stars-half stars-2")]),
@@ -379,7 +384,7 @@ class CrawlTest(unittest.TestCase):
                 self.assertEqual(sorted(csv.reader(f))[:-1], [["1", "100", "5"], ["1", "102", "2.5"], ["450", "101", "0"]])
 
     def test_published_export_continues_over_runs(self):
-        import csv, gzip, tempfile
+        import csv
         from csfd import export
         db.create_schema(self.connection)
         for user_id in (1, 3, 7):
@@ -516,13 +521,31 @@ class CrawlTest(unittest.TestCase):
             with open(config_path, "w") as f:
                 f.write("[mysql]\n" + "".join(f"{key} = {value}\n" for key, value in self.config["mysql"].items())
                         + f"[web]\nmodel = {model_path}\n")
-            page = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "predictions.php")
+            with socket.socket() as free:
+                free.bind(("127.0.0.1", 0))
+                address = f"127.0.0.1:{free.getsockname()[1]}"
+            web = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+            # Compressed like on the live server, where a second compression once broke the JSON.
+            server = subprocess.Popen(["php", "-d", "zlib.output_compression=On", "-d", "display_errors=1", "-S", address,
+                                       "-t", web], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                      env={**os.environ, "CSFD_WEB_CONFIG": config_path})
+            self.addCleanup(server.wait)
+            self.addCleanup(server.terminate)
 
             def get(user):
-                script = f"$_GET['user'] = json_decode(stream_get_contents(STDIN)); require '{page}';"
-                return json.loads(subprocess.run(["php", "-r", script], input=json.dumps(user), text=True, check=True,
-                                                 capture_output=True, env={**os.environ, "CSFD_WEB_CONFIG": config_path}
-                                                 ).stdout)
+                request = urllib.request.Request(f"http://{address}/predictions.php?user={urllib.parse.quote(user)}",
+                                                 headers={"Accept-Encoding": "gzip"})
+                for attempt in range(50):
+                    try:
+                        response = urllib.request.urlopen(request)
+                        break
+                    except urllib.error.HTTPError as error:
+                        response = error
+                        break
+                    except urllib.error.URLError:  # The server is still starting.
+                        time.sleep(0.1)
+                self.assertEqual(response.headers["Content-Encoding"], "gzip")
+                return json.loads(gzip.decompress(response.read()))
 
             for user in ("7", "Žižka", "https://www.csfd.cz/uzivatel/7-zizka/prehled/"):
                 answer = get(user)
