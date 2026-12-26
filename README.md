@@ -99,6 +99,17 @@ prediction for you differs from the prediction for an average viewer, match/oppo
 vector and the film's, which ignores how good the film is). `python3 -m ml.twins --user 63015` lists the users with the
 closest and the most opposite taste vector, with the number of films you both rated and the average difference.
 
+## Browser extension
+
+`extension/` (Chrome, Chromium and browsers built on them) shows one user's predicted stars on csfd.cz and csfd.sk:
+next to every film title and under ČSFD's percentage on a film's page. Films the user has rated show that rating in
+grey. The user is entered in the extension's window (a name, a ČSFD ID or a profile address). All of the user's
+predictions come at once from `web/predictions.php` and are refreshed once a day, so the server doesn't learn which ČSFD
+pages are open. The predictions change when a new model is uploaded (above) and when the user's ratings are scraped.
+
+Installing: open `chrome://extensions`, turn on *Developer mode*, click *Load unpacked* and choose the `extension`
+folder. After `git pull`, click the reload arrow on the extension's card there.
+
 ## Tests
 
 Need a MariaDB database `csfd_test` (user `csfd`, password `csfd` by default, see `tests/test_crawl.py`):
