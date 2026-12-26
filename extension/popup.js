@@ -2,7 +2,11 @@ const form = document.querySelector('form');
 const input = document.querySelector('#user');
 const button = document.querySelector('button');
 const status = document.querySelector('#status');
+// Firefox gives an extension access to the pages only when the user allows it; Chrome does it when installing.
+const access = { origins: chrome.runtime.getManifest().host_permissions };
 const number = new Intl.NumberFormat('cs');
+
+const NOT_ALLOWED = 'Prohlížeč rozšíření nepovolil stránky ČSFD, takže tam odhady nejsou vidět. Klikni na Uložit a povol je.';
 
 function show(text, isError = false)
 {
@@ -22,15 +26,25 @@ form.addEventListener('submit', async event =>
   event.preventDefault();
   button.disabled = true;
   show('Stahuji odhady, chvilku to trvá…');
+  // The browser's question may close this window, so the download doesn't wait for the answer.
+  const allowed = chrome.permissions.request(access);
   const { result, error } = await chrome.runtime.sendMessage({ type: 'download', user: input.value.trim() });
   button.disabled = false;
-  show(error ?? describe(result) + ' Otevřené stránky ČSFD načti znovu.', Boolean(error));
+  if (error)
+    show(error, true);
+  else if (!await allowed)
+    show(NOT_ALLOWED, true);
+  else
+    show(describe(result) + ' Otevřené stránky ČSFD načti znovu.');
 });
 
-chrome.runtime.sendMessage({ type: 'state' }).then(({ result }) =>
+chrome.runtime.sendMessage({ type: 'state' }).then(async ({ result }) =>
 {
   if (!result)
     return;
   input.value = result.wanted;
-  show(describe(result));
+  if (await chrome.permissions.contains(access))
+    show(describe(result));
+  else
+    show(NOT_ALLOWED, true);
 });

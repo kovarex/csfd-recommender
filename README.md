@@ -101,7 +101,7 @@ closest and the most opposite taste vector, with the number of films you both ra
 
 ## Browser extension
 
-`extension/` (Chrome, Chromium and browsers built on them) shows one user's predicted stars on csfd.cz and csfd.sk:
+`extension/` (Chrome, Chromium and browsers built on them, Firefox 128+) shows one user's predicted stars on csfd.cz and csfd.sk:
 next to every film title and under ČSFD's percentage on a film's page. Films the user has rated show that rating in
 grey. The user is entered in the extension's window (a name, a ČSFD ID or a profile address). All of the user's
 predictions come at once from `web/predictions.php` and are refreshed once a day, so the server doesn't learn which ČSFD
@@ -109,6 +109,15 @@ pages are open. The predictions change when a new model is uploaded (above) and 
 
 Installing: open `chrome://extensions`, turn on *Developer mode*, click *Load unpacked* and choose the `extension`
 folder. After `git pull`, click the reload arrow on the extension's card there.
+
+Firefox keeps an unsigned extension only until it is closed (`about:debugging`), except for Arch Linux's own `firefox`
+package, which is built to accept unsigned extensions installed for the whole system. There, and after every change:
+
+    cd extension && python3 -m zipfile -c /tmp/odhady.xpi * &&
+      sudo install -Dm644 /tmp/odhady.xpi /usr/lib/firefox/browser/extensions/odhady@csfd-recommender.com.xpi
+
+Then restart Firefox. It asks once for access to ČSFD when the user is saved. Firefox takes a changed extension only when
+the `version` in `manifest.json` is higher. Other Firefoxes need it signed by Mozilla.
 
 ## Tests
 
