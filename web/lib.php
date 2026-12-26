@@ -119,6 +119,15 @@ function stars(float $stars): string
 // A rating in SQL: whole stars plus the half column.
 const STARS_SQL = '(stars + half / 2)';
 
+/** [film ID => stars] of everything the user has rated. */
+function user_ratings(int $userId): array
+{
+  $ratings = [];
+  foreach (query('SELECT film_id, ' . STARS_SQL . ' AS stars FROM ratings WHERE user_id=?', [$userId]) as $r)
+    $ratings[(int)$r['film_id']] = (float)$r['stars'];
+  return $ratings;
+}
+
 function url(array $params): string
 {
   return '?' . http_build_query(array_filter($params, fn($v) => $v !== null && $v !== ''));

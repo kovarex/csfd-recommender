@@ -252,6 +252,9 @@ def refresh_film_stats(connection, state_dir=None, seconds=0):
         set_state(connection, "film_stats_started_at", int(time.time()))
         scan = new_scan(connection, counts={}, sums={})
     counts, sums = scan["counts"], scan["sums"]
+    # Read whole by an earlier run: this one has the step's time for the writing, whatever `seconds` says. (With the
+    # 80 s of run-crawl.sh, less than FILM_STATS_WRITE_SECONDS, the writing never started, 18 to 26 Dec 2026.)
+    read_before = scan["next"] > scan["high"]
 
     def consume(rows):
         for film_id, halves in rows:
@@ -259,7 +262,7 @@ def refresh_film_stats(connection, state_dir=None, seconds=0):
             sums[film_id] = sums.get(film_id, 0) + halves / 2
 
     if (not scan_ratings(connection, scan, path, "film_id, stars * 2 + half", consume, deadline, progress)
-            or deadline is not None and deadline - time.time() < FILM_STATS_WRITE_SECONDS):
+            or deadline is not None and not read_before and deadline - time.time() < FILM_STATS_WRITE_SECONDS):
         progress(f"read users up to {min(scan['next'], scan['high']):,} of {scan['high']:,}, continuing in the next run")
         return False
     progress("read all ratings, reading kinds and titles")

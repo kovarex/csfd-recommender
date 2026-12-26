@@ -224,7 +224,7 @@ function recommend_page(int $id): void
   $user = query('SELECT * FROM users WHERE id=?', [$id])[0] ?? null;
   $name = $user['name'] ?? "Uživatel $id";
   header_html("Doporučení: $name");
-  $model = load_model(model_path());
+  $model = load_model(model_path(), ($_GET['list'] ?? '') === 'users');
   if (!$model)
   {
     echo '<p class="note">Model ještě není nahraný. Nahraje ho update-model.sh z PC po natrénování.</p>';
@@ -251,9 +251,7 @@ function recommend_page(int $id): void
   echo '<p class="note">' . h(RECOMMEND_LISTS[$list][1]) . '</p>';
 
   $started = microtime(true);
-  $ratings = [];
-  foreach (query('SELECT film_id, ' . STARS_SQL . ' AS stars FROM ratings WHERE user_id=?', [$id]) as $r)
-    $ratings[(int)$r['film_id']] = (float)$r['stars'];
+  $ratings = user_ratings($id);
   $taste = fold_in($model, $ratings);
   if (!$taste || $taste['films'] < 10)
   {

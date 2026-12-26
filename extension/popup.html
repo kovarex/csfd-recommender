@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<title>ČSFD: můj odhad</title>
+<style>
+  body { font: 14px/1.45 system-ui, sans-serif; width: 300px; margin: 14px; }
+  h1 { font-size: 16px; margin: 0 0 10px; }
+  form { display: flex; gap: 6px; }
+  input { flex: 1; min-width: 0; padding: 5px 7px; font: inherit; }
+  button { font: inherit; padding: 5px 10px; }
+  p { margin: 10px 0 0; }
+  small { color: #666; }
+  .error { color: #b00020; }
+</style>
+</head>
+<body>
+<h1>Čí odhady ukazovat?</h1>
+<form>
+  <input id="user" placeholder="jméno, ID nebo adresa profilu" aria-label="Uživatel ČSFD" autofocus required>
+  <button>Uložit</button>
+</form>
+<p id="status" role="status"></p>
+<p><small>Funguje pro uživatele s aspoň 10 hodnoceními v databázi csfd-recommender.com. Odhady se stahují jednou denně,
+hned to jde tlačítkem Uložit.</small></p>
+<script src="popup.js"></script>
+</body>
+</html>

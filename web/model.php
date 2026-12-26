@@ -8,23 +8,18 @@ function model_path(): string
   return config()['web']['model'] ?? '/home/protected/csfd-model.bin';
 }
 
-function load_model(string $path): ?array
+/** The users (only needed for score_users) can be left out, which saves reading about half of the file. */
+function load_model(string $path, bool $withUsers = true): ?array
 {
-  $data = @file_get_contents($path);
-  if ($data === false)
+  $file = @fopen($path, 'rb');
+  if ($file === false)
     return null;
-  $end = strpos($data, "\n");
-  $model = json_decode(substr($data, 0, $end), true);
-  $offset = $end + 1;
+  $model = json_decode(fgets($file), true);
   $films = $model['films'];
   $users = $model['users'];
   $k = $model['factors'];
-  $take = function (int $bytes) use ($data, &$offset): string
-  {
-    $part = substr($data, $offset, $bytes);
-    $offset += $bytes;
-    return $part;
-  };
+  // Read block by block: the whole file next to the copies of its blocks would need twice the memory.
+  $take = fn(int $bytes): string => $bytes === 0 ? '' : stream_get_contents($file, $bytes);
   $unpack = fn(string $format, string $bytes): array => $bytes === '' ? [] : array_values(unpack($format . '*', $bytes));
   $model['film_ids'] = $unpack('V', $take(4 * $films));
   $model['film_bias'] = $unpack('g', $take(4 * $films));
@@ -32,9 +27,13 @@ function load_model(string $path): ?array
   $model['film_average'] = $unpack('g', $take(4 * $films));
   $model['film_flags'] = $unpack('C', $take($films));
   $model['film_vectors'] = $take(4 * $films * $k);
-  $model['user_ids'] = $unpack('V', $take(4 * $users));
-  $model['user_counts'] = $unpack('V', $take(4 * $users));
-  $model['user_vectors'] = $take(4 * $users * $k);
+  if ($withUsers)
+  {
+    $model['user_ids'] = $unpack('V', $take(4 * $users));
+    $model['user_counts'] = $unpack('V', $take(4 * $users));
+    $model['user_vectors'] = $take(4 * $users * $k);
+  }
+  fclose($file);
   $model['film_index'] = array_flip($model['film_ids']);
   return $model;
 }

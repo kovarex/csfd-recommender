@@ -1,5 +1,8 @@
 import configparser
+import json
 import os
+import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -13,6 +16,14 @@ from csfd import db
 from csfd.crawl import Crawler, read_fans, read_film_pages
 from csfd.fetch import Blocked, ChallengeNotSolved, NotFound, ScrapeDoFetcher, film_url, profile_url
 from csfd.parse import FilmPage, NotRatingsPage, Rating, RatingsPage, parse_fanclub, parse_film_page, parse_ratings_page
+
+try:
+    import numpy as np
+    import pandas as pd
+    from ml.publish import publish
+    from ml.recommend import fold_in
+except ImportError:  # The ML dependencies are only installed on the training PC.
+    np = None
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
 
@@ -461,8 +472,10 @@ class CrawlTest(unittest.TestCase):
                 # Ratings added meanwhile to a user read already don't count; the rest continues where it stopped.
                 with self.connection.cursor() as cursor:
                     cursor.execute("INSERT INTO ratings (user_id, film_id, stars) VALUES (1, 2, 1)")
-                with unittest.mock.patch.object(db, "FILM_STATS_WRITE_SECONDS", 0):
-                    self.assertTrue(db.refresh_film_stats(self.connection, seconds=100))
+                # The run that reads the rest has too little time left for the writing; the one after it writes, though
+                # its whole budget is less than FILM_STATS_WRITE_SECONDS (as in run-crawl.sh).
+                self.assertFalse(db.refresh_film_stats(self.connection, seconds=70))
+                self.assertTrue(db.refresh_film_stats(self.connection, seconds=70))
                 self.assertEqual(reads, [1, 2, 3])
         self.assertEqual(self.query("SELECT film_id, rating_count, average FROM film_stats ORDER BY film_id"),
                          ((1, 2, Decimal("3.000")), (2, 1, Decimal("5.000"))))
@@ -478,6 +491,47 @@ class CrawlTest(unittest.TestCase):
         db.create_schema(self.connection)
         self.assertEqual(db.films_without_genres(self.connection, 100, 10), [1])
         self.assertEqual(self.query("SELECT csfd_percent FROM film_stats"), ((None,),))
+
+    @unittest.skipIf(np is None or not shutil.which("php"), "numpy/pandas or php not installed")
+    def test_predictions_for_the_browser_extension(self):
+        db.create_schema(self.connection)
+        films, k = 40, 4
+        rng = np.random.default_rng(3)
+        model = {"film_ids": np.arange(1, films + 1), "film_vectors": rng.normal(size=(films, k)).astype(np.float32),
+                 "film_bias": np.zeros(films, np.float32), "film_counts": np.full(films, 100, np.int32),
+                 "user_ids": np.arange(1, 3), "user_vectors": np.zeros((2, k), np.float32),
+                 "user_bias": np.zeros(2, np.float32), "mean": np.float32(3), "reg": np.float32(0.05),
+                 "validation_rmse": np.float32(0.8)}
+        stars = [4.5] + [float(s) for s in rng.integers(0, 6, 19)]
+        with self.connection.cursor() as cursor:
+            cursor.execute("INSERT INTO users (id, name, rating_count) VALUES (7, 'Žižka', 20), (8, 'Nový', 0)")
+            cursor.executemany("INSERT INTO ratings (user_id, film_id, stars, half) VALUES (7, %s, %s, %s)",
+                               [(i + 1, int(s), int(s * 2) % 2) for i, s in enumerate(stars)])
+        vector, bias = fold_in(model, np.arange(20), np.array(stars, np.float32))
+        expected = np.clip(3 + bias + model["film_vectors"] @ vector, 0, 5) * 10
+        with tempfile.TemporaryDirectory() as directory:
+            model_path, config_path = os.path.join(directory, "model.bin"), os.path.join(directory, "web.ini")
+            kinds = pd.DataFrame({"kind": "film"}, index=pd.Index(model["film_ids"], name="film_id"))
+            publish(model, kinds, pd.Series(300, index=model["user_ids"]), model_path, 1, 1, 0)
+            with open(config_path, "w") as f:
+                f.write("[mysql]\n" + "".join(f"{key} = {value}\n" for key, value in self.config["mysql"].items())
+                        + f"[web]\nmodel = {model_path}\n")
+            page = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "predictions.php")
+
+            def get(user):
+                script = f"$_GET['user'] = json_decode(stream_get_contents(STDIN)); require '{page}';"
+                return json.loads(subprocess.run(["php", "-r", script], input=json.dumps(user), text=True, check=True,
+                                                 capture_output=True, env={**os.environ, "CSFD_WEB_CONFIG": config_path}
+                                                 ).stdout)
+
+            for user in ("7", "Žižka", "https://www.csfd.cz/uzivatel/7-zizka/prehled/"):
+                answer = get(user)
+                self.assertEqual(answer["user"], {"id": 7, "name": "Žižka", "ratings": 20})
+            self.assertEqual(answer["rated"]["1"], 4.5)
+            self.assertEqual(len(answer["films"]), films)
+            np.testing.assert_allclose([answer["films"][str(i + 1)] for i in range(films)], expected, atol=0.51)
+            self.assertIn("málo hodnocení", get("8")["error"])
+            self.assertIn("není", get("nikdo")["error"])
 
     def test_migration_adds_half_stars_to_old_ratings(self):
         db.create_schema(self.connection)
