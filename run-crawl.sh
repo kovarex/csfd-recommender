@@ -27,6 +27,8 @@ if [ ! -f "$HOME/.csfd-requirements" ] || ! cmp -s requirements.txt "$HOME/.csfd
   python3 -m pip install -q --user -r requirements.txt && cp requirements.txt "$HOME/.csfd-requirements"
 fi
 sh deploy-web.sh >> "$LOG" 2>&1
+# A new model from GitHub, when there is one (published by publish-model.sh).
+timeout 120 python3 -m csfd.download_model "${CSFD_PROTECTED:-/home/protected}/csfd-model.bin" >> "$LOG" 2>&1
 # The stats rebuilds read in Python and use about a CPU second a second, so they read for 80 s a run and continue
 # in the next one: with 300 s they were killed by the 120 s CPU limit (SIGXCPU) before saving what they had read.
 # Each preparation step gets a time limit, so a slow one can't take the whole scheduled task from the scraping.

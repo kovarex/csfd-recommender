@@ -1,5 +1,6 @@
 import configparser
 import gzip
+import hashlib
 import json
 import os
 import shutil
@@ -19,6 +20,7 @@ import pymysql
 
 from csfd import db
 from csfd.crawl import Crawler, read_fans, read_film_pages
+from csfd.download_model import download_model
 from csfd.fetch import Blocked, ChallengeNotSolved, NotFound, ScrapeDoFetcher, film_url, profile_url
 from csfd.parse import FilmPage, NotRatingsPage, Rating, RatingsPage, parse_fanclub, parse_film_page, parse_ratings_page
 
@@ -557,6 +559,31 @@ class CrawlTest(unittest.TestCase):
                 self.assertAlmostEqual(stars, expected[int(film) - 1], delta=0.051)
             self.assertIn("málo hodnocení", get("8")["error"])
             self.assertIn("není", get("nikdo")["error"])
+
+    def test_new_model_is_taken_from_the_release_once(self):
+        with tempfile.TemporaryDirectory() as release, tempfile.TemporaryDirectory() as protected:
+            def publish_files(model, checksum_of):
+                with open(os.path.join(release, "web-model.bin"), "wb") as f:
+                    f.write(model)
+                with open(os.path.join(release, "web-model.sha256"), "w") as f:
+                    f.write(hashlib.sha256(checksum_of).hexdigest() + "\n")
+
+            target, address = os.path.join(protected, "model.bin"), f"file://{release}/"
+            publish_files(b"first", b"first")
+            self.assertTrue(download_model(target, address))
+            with open(target, "wb") as f:
+                f.write(b"uploaded over SSH")
+            self.assertFalse(download_model(target, address))
+            publish_files(b"seco", b"second")  # Not whole yet.
+            with self.assertRaises(ValueError):
+                download_model(target, address)
+            with open(target, "rb") as f:
+                self.assertEqual(f.read(), b"uploaded over SSH")
+            publish_files(b"second", b"second")
+            self.assertTrue(download_model(target, address))
+            with open(target, "rb") as f:
+                self.assertEqual(f.read(), b"second")
+            self.assertEqual(sorted(os.listdir(protected)), ["model.bin", "model.bin.sha256"])
 
     def test_migration_adds_half_stars_to_old_ratings(self):
         db.create_schema(self.connection)
