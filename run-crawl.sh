@@ -19,8 +19,9 @@ export PYTHONFAULTHANDLER=1
 exec >> "$LOG" 2>&1
 echo "$(date) task start (pid $$; limits: cpu $(ulimit -t) s, memory $(ulimit -v), data $(ulimit -d))"
 python3 -m csfd.crawl publish-log "$LOG"
+# Only master: the branch "model" holds a model of 90 MB, taken below when it is new.
 # GitHub sometimes doesn't answer: git waited 5 minutes on 18 Dec 2026.
-timeout 60 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 pull -q --ff-only ||
+timeout 60 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 pull -q --ff-only origin master ||
   echo "$(date) git pull failed, running the current code"
 # Only when requirements.txt changed: pip on every run costs CPU time and seconds.
 if [ ! -f "$HOME/.csfd-requirements" ] || ! cmp -s requirements.txt "$HOME/.csfd-requirements"; then

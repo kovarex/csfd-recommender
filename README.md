@@ -69,7 +69,7 @@ The data can also come without SSH: every week NFS exports the database for down
 (`publish-export` in `run-crawl.sh`, written over runs, to `/home/public/data/<hash of the scrape.do token>/current/`
 with `manifest.txt`). `./download-data.sh <address>` on the PC downloads the parts to `~/csfd-data/parts` (8 files at once, skips
 what it has) and joins them into one `~/csfd-data/ratings.csv.gz`; the address is remembered, and `./update-model.sh` then uses it instead of the export over SSH.
-Without SSH, `./publish-model.sh web-model.bin` puts the model in the GitHub release `model`, from where the server takes
+Without SSH, `./publish-model.sh web-model.bin` puts the model in the branch `model` on GitHub, from where the server takes
 it in its next run (`csfd/download_model.py`).
 The steps by hand:
 

@@ -1,21 +1,21 @@
-"""Puts the model published on GitHub (the release "model": web-model.bin and web-model.sha256) in place for the web.
+"""Puts the model published on GitHub (the branch "model": web-model.bin and web-model.sha256) in place for the web.
 
     python3 -m csfd.download_model /home/protected/csfd-model.bin
 
 Run by run-crawl.sh every time: only the short checksum is read unless a new model was published. The checksum of the last
-downloaded one is kept next to the model, so a model uploaded by update-model.sh stays until a newer release."""
+downloaded one is kept next to the model, so a model uploaded by update-model.sh stays until a newer one is published."""
 
 import hashlib
 import os
 import sys
 import urllib.request
 
-RELEASE = "https://github.com/kovarex/csfd-recommender/releases/download/model/"
+PUBLISHED = "https://raw.githubusercontent.com/kovarex/csfd-recommender/model/"
 
 
-def download_model(target, release=RELEASE):
+def download_model(target, source=PUBLISHED):
     """Returns True when a new model was put in place."""
-    with urllib.request.urlopen(release + "web-model.sha256", timeout=30) as response:
+    with urllib.request.urlopen(source + "web-model.sha256", timeout=30) as response:
         wanted = response.read(200).decode().split()[0]
     done_path = target + ".sha256"
     if os.path.exists(done_path):
@@ -23,7 +23,7 @@ def download_model(target, release=RELEASE):
             if f.read().strip() == wanted:
                 return False
     checksum = hashlib.sha256()
-    with urllib.request.urlopen(release + "web-model.bin", timeout=30) as response, open(target + ".tmp", "wb") as f:
+    with urllib.request.urlopen(source + "web-model.bin", timeout=30) as response, open(target + ".tmp", "wb") as f:
         while block := response.read(1 << 20):
             checksum.update(block)
             f.write(block)

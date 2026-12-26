@@ -560,7 +560,7 @@ class CrawlTest(unittest.TestCase):
             self.assertIn("málo hodnocení", get("8")["error"])
             self.assertIn("není", get("nikdo")["error"])
 
-    def test_new_model_is_taken_from_the_release_once(self):
+    def test_new_published_model_is_taken_once(self):
         with tempfile.TemporaryDirectory() as release, tempfile.TemporaryDirectory() as protected:
             def publish_files(model, checksum_of):
                 with open(os.path.join(release, "web-model.bin"), "wb") as f:

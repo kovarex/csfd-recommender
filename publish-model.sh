@@ -1,21 +1,21 @@
 #!/bin/sh
-# Publishes a trained web-model.bin on GitHub (the release "model"); the server downloads it within its next run
-# (csfd/download_model.py). Needs gh signed in with write access.  Usage: ./publish-model.sh web-model.bin
+# Publishes a trained web-model.bin on GitHub, in the branch "model"; the server downloads it within its next run
+# (csfd/download_model.py). The branch has a single commit, replaced every time, so old models don't pile up.
+# Usage: ./publish-model.sh web-model.bin
 set -e
-REPO=repos/kovarex/csfd-recommender
-MODEL=$1
-RELEASE=$(gh api "$REPO/releases/tags/model" --jq .id 2>/dev/null) ||
-  RELEASE=$(gh api "$REPO/releases" -f tag_name=model -f name="Trained model" -F make_latest=false \
-            -f body="The model the web uses, computed from public ČSFD ratings (see ml/publish.py). Replaced by every new one." --jq .id)
-SUM=$(mktemp)
-python3 -c 'import hashlib, sys; print(hashlib.file_digest(open(sys.argv[1], "rb"), "sha256").hexdigest())' "$MODEL" > "$SUM"
-upload() {
-  OLD=$(gh api "$REPO/releases/$RELEASE/assets" --jq ".[] | select(.name == \"$2\") | .id")
-  [ -z "$OLD" ] || gh api -X DELETE "$REPO/releases/assets/$OLD"
-  gh api -X POST "https://uploads.github.com/$REPO/releases/$RELEASE/assets?name=$2" --input "$1" \
-    -H "Content-Type: application/octet-stream" --jq '.name + " " + (.size | tostring) + " B"'
-}
-# The checksum last: the server takes a model only when they match.
-upload "$MODEL" web-model.bin
-upload "$SUM" web-model.sha256
-rm "$SUM"
+MODEL=$(realpath "$1")
+cd "$(dirname "$0")"
+REMOTE=$(git remote get-url origin)
+NAME=$(git log -1 --format=%an)
+EMAIL=$(git log -1 --format=%ae)
+WORK=$(mktemp -d)
+trap 'rm -rf "${WORK:?}"' EXIT
+cp "$MODEL" "$WORK/web-model.bin"
+cd "$WORK"
+python3 -c 'import hashlib; print(hashlib.sha256(open("web-model.bin", "rb").read()).hexdigest())' > web-model.sha256
+echo 'The trained model the web uses, written by `publish-model.sh` from the branch `master`. Computed from public ČSFD ratings.' > README.md
+git init -q -b model
+git add .
+git -c user.name="$NAME" -c user.email="$EMAIL" commit -q -m "Trained model"
+git push -q --force "$REMOTE" model:model
+echo "Published $(cat web-model.sha256)"
