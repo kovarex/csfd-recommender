@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "ČSFD: můj odhad",
-  "version": "2.0",
+  "name": "Můj odhad pro ČSFD",
+  "version": "2.1",
   "description": "U filmů na ČSFD ukazuje, kolik hvězdiček bys jim nejspíš dal(a) podle svých dosavadních hodnocení.",
   "permissions": ["storage"],
   "host_permissions": ["https://www.csfd.cz/*", "https://www.csfd.sk/*"],
@@ -16,7 +16,7 @@
       "run_at": "document_idle"
     }
   ],
-  "action": { "default_popup": "popup.html", "default_title": "ČSFD: můj odhad" },
+  "action": { "default_popup": "popup.html", "default_title": "Můj odhad pro ČSFD" },
   "options_ui": { "page": "popup.html", "open_in_tab": false },
   "icons": { "48": "icon48.png", "128": "icon128.png" }
 }
