@@ -73,6 +73,21 @@ function query(string $sql, array $params = []): array
   return $result ? $result->fetch_all(MYSQLI_ASSOC) : [];
 }
 
+/** [ID => true] from the query's first column, row by row: fetch_all takes about 400 B for each of 100 000s of rows. */
+function id_set(string $sql, array $params = []): array
+{
+  $statement = db()->prepare($sql);
+  if ($params)
+    $statement->bind_param(str_repeat('s', count($params)), ...array_map('strval', $params));
+  $statement->execute();
+  $statement->bind_result($id);
+  $ids = [];
+  while ($statement->fetch())
+    $ids[(int)$id] = true;
+  $statement->close();
+  return $ids;
+}
+
 function value(string $sql, array $params = [])
 {
   $rows = query($sql, $params);

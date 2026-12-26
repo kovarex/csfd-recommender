@@ -8,39 +8,11 @@ function model_path(): string
   return config()['web']['model'] ?? '/home/protected/csfd-model.bin';
 }
 
-/** The users (only needed for score_users) can be left out, which saves reading a large part of the file. */
-function load_model(string $path, bool $withUsers = true): ?array
-{
-  $file = @fopen($path, 'rb');
-  if ($file === false)
-    return null;
-  $model = json_decode(fgets($file), true);
-  $films = $model['films'];
-  $users = $model['users'];
-  $k = $model['factors'];
-  // Read block by block: the whole file next to the copies of its blocks would need twice the memory.
-  $take = fn(int $bytes): string => $bytes === 0 ? '' : stream_get_contents($file, $bytes);
-  $unpack = fn(string $format, string $bytes): array => $bytes === '' ? [] : array_values(unpack($format . '*', $bytes));
-  $model['film_ids'] = $unpack('V', $take(4 * $films));
-  $model['film_bias'] = $unpack('g', $take(4 * $films));
-  $model['film_counts'] = $unpack('V', $take(4 * $films));
-  $model['film_average'] = $unpack('g', $take(4 * $films));
-  $model['film_flags'] = $unpack('C', $take($films));
-  $model['film_vectors'] = $take(4 * $films * $k);
-  if ($withUsers)
-  {
-    $model['user_ids'] = $unpack('V', $take(4 * $users));
-    $model['user_counts'] = $unpack('V', $take(4 * $users));
-    $model['user_vectors'] = $take(4 * $users * $k);
-  }
-  fclose($file);
-  $model['film_index'] = array_flip($model['film_ids']);
-  return $model;
-}
-
-/** The model of the given films only (those it knows), for a quick answer about a few films: fold_in and score_films
- *  work with it as with the whole one. Reads only these films' vectors from the file. */
-function load_model_films(string $path, array $filmIds): ?array
+/**
+ * The model of the given films only (those it knows): a page never needs more, and reading only their vectors keeps the
+ * memory low (the whole file has about 90 MB). null when no model is uploaded.
+ */
+function load_model(string $path, array $filmIds): ?array
 {
   $file = @fopen($path, 'rb');
   if ($file === false)
@@ -50,20 +22,24 @@ function load_model_films(string $path, array $filmIds): ?array
   $films = $model['films'];
   $rowBytes = 4 * $model['factors'];
   $index = array_flip(unpack('V*', stream_get_contents($file, 4 * $films)));  // film ID => row, counted from 1
-  $bias = stream_get_contents($file, 4 * $films);
   $rows = [];
   foreach ($filmIds as $filmId)
     if (isset($index[$filmId]))
       $rows[$filmId] = $index[$filmId] - 1;
+  unset($index);
   asort($rows);
   $model['film_ids'] = array_keys($rows);
+  $rows = array_values($rows);
   $model['film_index'] = array_flip($model['film_ids']);
-  $model['film_bias'] = [];
+  $bias = stream_get_contents($file, 4 * $films);
+  $average = stream_get_contents($file, 4 * $films, $start + 12 * $films);  // After the IDs, biases and counts.
+  $model['film_bias'] = $model['film_average'] = [];
   $model['film_vectors'] = '';
-  $vectors = $start + 17 * $films;  // After the IDs, biases, counts and averages (4 bytes each) and flags (1 byte).
+  $vectors = $start + 17 * $films;  // After the averages and flags (1 byte each).
   foreach ($rows as $row)
   {
     $model['film_bias'][] = unpack('g', $bias, 4 * $row)[1];
+    $model['film_average'][] = unpack('g', $average, 4 * $row)[1];
     fseek($file, $vectors + $rowBytes * $row);
     $model['film_vectors'] .= fread($file, $rowBytes);
   }
@@ -160,16 +136,15 @@ function clip_stars(float $stars): float
 }
 
 /**
- * For every film: [index => [predicted stars, cosine between the film's and the user's vector]]. The cosine is 1
+ * For every film of the model, one at a time: index => [predicted stars, cosine between the film's and the user's vector]. The cosine is 1
  * for a film that matches the taste exactly, -1 for the opposite, regardless of how good the film is.
  */
-function score_films(array $model, array $taste): array
+function score_films(array $model, array $taste): Generator
 {
   $u = $taste['vector'];
   $k = $model['factors'];
   $norm = sqrt(array_sum(array_map(fn($x) => $x * $x, $u))) ?: 1e-9;
   $base = $model['mean'] + $taste['bias'];
-  $scores = [];
   $count = count($model['film_ids']);
   for ($i = 0; $i < $count; $i++)
   {
@@ -182,23 +157,31 @@ function score_films(array $model, array $taste): array
       $dot += $x * $u[$j];
       $length += $x * $x;
     }
-    $scores[$i] = [$base + $model['film_bias'][$i] + $dot, $dot / (sqrt($length) * $norm ?: 1e-9)];
+    yield $i => [$base + $model['film_bias'][$i] + $dot, $dot / (sqrt($length) * $norm ?: 1e-9)];
   }
-  return $scores;
 }
 
-/** [user ID => cosine] for every user in the model except $exceptId. */
-function score_users(array $model, array $taste, int $exceptId): array
+/** [user ID => cosine] for every user in the model file except $exceptId. The vectors (tens of MB) are read in blocks. */
+function score_users(string $path, array $taste, int $exceptId): array
 {
+  $file = fopen($path, 'rb');
+  $model = json_decode(fgets($file), true);
   $u = $taste['vector'];
   $k = $model['factors'];
   $norm = sqrt(array_sum(array_map(fn($x) => $x * $x, $u))) ?: 1e-9;
   $scores = [];
-  foreach ($model['user_ids'] as $i => $userId)
+  fseek($file, $model['films'] * (17 + 4 * $k), SEEK_CUR);  // The films: 17 bytes and a vector each.
+  $ids = $model['users'] ? unpack('V*', stream_get_contents($file, 4 * $model['users'])) : [];
+  fseek($file, 4 * $model['users'], SEEK_CUR);  // The users' numbers of ratings.
+  $block = 4096;
+  foreach ($ids as $n => $userId)  // Counted from 1.
   {
+    $i = ($n - 1) % $block;
+    if ($i === 0)
+      $vectors = stream_get_contents($file, 4 * $k * min($block, $model['users'] - $n + 1));
     if ($userId === $exceptId)
       continue;
-    $v = unpack("g$k", $model['user_vectors'], 4 * $k * $i);
+    $v = unpack("g$k", $vectors, 4 * $k * $i);
     $dot = 0.0;
     $length = 0.0;
     for ($j = 0; $j < $k; $j++)
@@ -209,5 +192,6 @@ function score_users(array $model, array $taste, int $exceptId): array
     }
     $scores[$userId] = $dot / (sqrt($length) * $norm ?: 1e-9);
   }
+  fclose($file);
   return $scores;
 }

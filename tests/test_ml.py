@@ -36,7 +36,7 @@ class FoldInTest(unittest.TestCase):
 class WebModelTest(unittest.TestCase):
     def test_web_computes_the_same_taste_as_python(self):
         rng = np.random.default_rng(1)
-        films, users, k = 300, 50, 8
+        films, users, k = 300, 5000, 8  # More users than one block of score_users.
         model = {"film_ids": np.arange(1, films + 1), "film_vectors": rng.normal(size=(films, k)).astype(np.float32),
                  "film_bias": rng.normal(size=films).astype(np.float32), "film_counts": np.full(films, 100, np.int32),
                  "user_ids": np.arange(1, users + 1), "user_vectors": rng.normal(size=(users, k)).astype(np.float32),
@@ -50,14 +50,19 @@ class WebModelTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "model.bin")
             publish(model, kinds, pd.Series(300, index=model["user_ids"]), path, 1, 1, 0)
-            script = (f"require '{root}/web/model.php'; $m = load_model('{path}'); "
+            script = (f"require '{root}/web/model.php'; "
                       "$r = []; foreach (json_decode(stream_get_contents(STDIN), true) as [$f, $s]) $r[$f] = $s; "
-                      "echo json_encode(fold_in($m, $r));")
+                      f"$t = fold_in(load_model('{path}', array_keys($r)), $r); "
+                      f"echo json_encode($t + ['users' => score_users('{path}', $t, 7)]);")
             ratings = [[int(model["film_ids"][p]), int(s)] for p, s in zip(positions, stars)]
             result = json.loads(subprocess.run(["php", "-r", script], input=json.dumps(ratings), text=True,
                                                capture_output=True, check=True).stdout)
         np.testing.assert_allclose(result["vector"], vector, atol=1e-4)
         self.assertAlmostEqual(result["bias"], float(bias), places=4)
+        cosines = model["user_vectors"] @ vector / np.linalg.norm(model["user_vectors"], axis=1) / np.linalg.norm(vector)
+        self.assertEqual({int(user) for user in result["users"]}, set(range(1, users + 1)) - {7})
+        for user, cosine in result["users"].items():
+            self.assertAlmostEqual(cosine, cosines[int(user) - 1], places=4)
 
 
 if __name__ == "__main__":

@@ -224,7 +224,8 @@ function recommend_page(int $id): void
   $user = query('SELECT * FROM users WHERE id=?', [$id])[0] ?? null;
   $name = $user['name'] ?? "Uživatel $id";
   header_html("Doporučení: $name");
-  $model = load_model(model_path(), ($_GET['list'] ?? '') === 'users');
+  $ratings = user_ratings($id);
+  $model = load_model(model_path(), array_keys($ratings));
   if (!$model)
   {
     echo '<p class="note">Model ještě není nahraný. Nahraje ho update-model.sh z PC po natrénování.</p>';
@@ -251,7 +252,6 @@ function recommend_page(int $id): void
   echo '<p class="note">' . h(RECOMMEND_LISTS[$list][1]) . '</p>';
 
   $started = microtime(true);
-  $ratings = user_ratings($id);
   $taste = fold_in($model, $ratings);
   if (!$taste || $taste['films'] < 10)
   {
@@ -260,9 +260,9 @@ function recommend_page(int $id): void
   }
 
   if ($series)
-    series_episodes($model, $taste, $id, $ratings, $series);
+    series_episodes($taste, $id, $ratings, $series);
   elseif ($list === 'users')
-    similar_users($model, $taste, $id);
+    similar_users($taste, $id);
   else
   {
     ?>
@@ -282,32 +282,28 @@ function recommend_page(int $id): void
       <button>Zobrazit</button>
     </form>
     <?php
-    recommended_films($model, $taste, $id, $list, $ratings, $genre, $kinds, $min, $documentaries);
+    recommended_films($taste, $id, $list, $ratings, $genre, $kinds, $min, $documentaries);
   }
   echo '<p class="note">Model natrénován ' . h(local_time($model['trained_at'])) . ' na ' . n($model['ratings']) .
        ' hodnoceních (průměrná chyba odhadu ' . number_format($model['validation_rmse'], 2, ',', '') . ' hvězdičky). ' .
        'Vkus spočítán z ' . n($taste['films']) . ' hodnocení za ' . number_format(microtime(true) - $started, 1, ',', '') . ' s.</p>';
 }
 
-function recommended_films(array $model, array $taste, int $userId, string $list, array $ratings, string $genre,
+function recommended_films(array $taste, int $userId, string $list, array $ratings, string $genre,
                            array $kinds, int $min, bool $documentaries): void
 {
-  $idSet = fn(string $sql, string $value): array => array_flip(array_map('intval', array_column(query($sql, [$value]), 'film_id')));
-  $inGenre = $genre !== '' ? $idSet('SELECT film_id FROM film_genres WHERE genre=?', $genre) : null;
-  $hidden = $documentaries ? [] : $idSet('SELECT film_id FROM film_genres WHERE genre=?', 'dokumentarni');
-  $ofKind = allowed_films($kinds);
-  $scores = score_films($model, $taste);
+  $films = array_diff_key(allowed_films($kinds, $min), $ratings);
+  if ($genre !== '')
+    $films = array_intersect_key($films, id_set('SELECT film_id FROM film_genres WHERE genre=?', [$genre]));
+  if (!$documentaries)
+    $films = array_diff_key($films, id_set("SELECT film_id FROM film_genres WHERE genre='dokumentarni'"));
+  $model = load_model(model_path(), array_keys($films));
   $ranked = [];
-  foreach ($scores as $i => [$predicted, $cosine])
+  foreach (score_films($model, $taste) as $i => [$predicted, $cosine])
   {
-    $filmId = $model['film_ids'][$i];
-    if ($model['film_counts'][$i] < $min || isset($ratings[$filmId])
-        || ($inGenre !== null && !isset($inGenre[$filmId])) || ($ofKind !== null && !isset($ofKind[$filmId]))
-        || isset($hidden[$filmId]))
-      continue;
     $difference = clip_stars($predicted) - clip_stars($model['film_average'][$i]);
-    $ranked[$i] = ['best' => $predicted, 'above' => $difference, 'below' => -$difference, 'match' => $cosine,
-                   'opposite' => -$cosine][$list];
+    $ranked[$model['film_ids'][$i]] = ['best' => $predicted, 'above' => $difference, 'below' => -$difference,
+                                       'match' => $cosine, 'opposite' => -$cosine][$list];
   }
   arsort($ranked);
   $top = array_slice($ranked, 0, 50, true);
@@ -316,18 +312,18 @@ function recommended_films(array $model, array $taste, int $userId, string $list
     echo '<p class="note">Žádné filmy neodpovídají filtru.</p>';
     return;
   }
-  prediction_table($model, $scores, array_keys($top), $ratings, $userId);
+  prediction_table($taste, array_keys($top), $ratings, $userId);
 }
 
 /**
- * [film ID => true] for the chosen kinds. ANTHOLOGY_EPISODE stands for the episodes of anthologies (see
+ * [film ID => true] for the chosen kinds with at least $min ratings. ANTHOLOGY_EPISODE stands for the episodes of anthologies (see
  * ANTHOLOGY_MIN_SPREAD); such series are then offered by episode instead of as a whole.
  */
-function allowed_films(array $kinds): array
+function allowed_films(array $kinds, int $min): array
 {
   $real = array_values(array_diff($kinds, [ANTHOLOGY_EPISODE]));
-  $allowed = $real ? array_flip(array_map('intval', array_column(query('SELECT film_id FROM film_stats WHERE kind IN (' .
-    implode(',', array_fill(0, count($real), '?')) . ')', $real), 'film_id'))) : [];
+  $allowed = $real ? id_set('SELECT film_id FROM film_stats WHERE kind IN (' . implode(',', array_fill(0, count($real), '?')) .
+                            ') AND rating_count >= ?', [...$real, $min]) : [];
   if (in_array(ANTHOLOGY_EPISODE, $kinds, true))
   {
     $anthologies = array_merge(EXTRA_ANTHOLOGIES, array_map('intval', array_column(query(
@@ -337,9 +333,9 @@ function allowed_films(array $kinds): array
     if ($anthologies)
     {
       $list = implode(',', $anthologies);
-      foreach (query("SELECT id FROM films WHERE kind='epizoda' AND (parent_id IN ($list)
-                      OR parent_id IN (SELECT id FROM films WHERE parent_id IN ($list)))") as $r)
-        $allowed[(int)$r['id']] = true;
+      $allowed += id_set("SELECT f.id FROM films f JOIN film_stats s ON s.film_id=f.id AND s.rating_count >= ?
+                          WHERE f.kind='epizoda' AND (f.parent_id IN ($list)
+                          OR f.parent_id IN (SELECT id FROM films WHERE parent_id IN ($list)))", [$min]);
       foreach ($anthologies as $seriesId)
         unset($allowed[$seriesId]);
     }
@@ -348,7 +344,7 @@ function allowed_films(array $kinds): array
 }
 
 /** Episodes of a series ranked by the prediction for the user, including the ones they rated. */
-function series_episodes(array $model, array $taste, int $userId, array $ratings, int $seriesId): void
+function series_episodes(array $taste, int $userId, array $ratings, int $seriesId): void
 {
   $series = query('SELECT id AS film_id, title, year, kind, slug, parent_id FROM films WHERE id=?', [$seriesId])[0] ?? null;
   if (!$series)
@@ -358,29 +354,26 @@ function series_episodes(array $model, array $taste, int $userId, array $ratings
   $episodes = array_map('intval', array_column(query(
     "SELECT id FROM films WHERE (parent_id=? OR parent_id IN (SELECT id FROM films WHERE parent_id=?)) AND kind <> 'série'",
     [$seriesId, $seriesId]), 'id'));
-  $scores = score_films($model, $taste);
+  $model = load_model(model_path(), $episodes);
   $ranked = [];
-  foreach ($episodes as $filmId)
-  {
-    $i = $model['film_index'][$filmId] ?? null;
-    if ($i !== null)
-      $ranked[$i] = $scores[$i][0];
-  }
+  foreach (score_films($model, $taste) as $i => [$predicted])
+    $ranked[$model['film_ids'][$i]] = $predicted;
   arsort($ranked);
   if (!$ranked)
   {
     echo '<p class="note">Model nezná žádnou epizodu tohoto seriálu (zná jen epizody s aspoň 30 hodnoceními).</p>';
     return;
   }
-  prediction_table($model, $scores, array_keys($ranked), $ratings, $userId);
+  prediction_table($taste, array_keys($ranked), $ratings, $userId);
   if (count($ranked) < count($episodes))
     echo '<p class="note">' . n(count($ranked)) . ' z ' . n(count($episodes)) . ' epizod; ostatní mají méně než 30 hodnocení.</p>';
 }
 
-/** Table of films (model indexes, in order) with the predictions; series get a link to their episodes. */
-function prediction_table(array $model, array $scores, array $indexes, array $ratings, int $userId): void
+/** Table of films (IDs of films the model knows, in order) with the predictions; series get a link to their episodes. */
+function prediction_table(array $taste, array $ids, array $ratings, int $userId): void
 {
-  $ids = array_map(fn($i) => $model['film_ids'][$i], $indexes);
+  $model = load_model(model_path(), $ids);
+  $scores = iterator_to_array(score_films($model, $taste));
   $films = [];
   foreach (query('SELECT f.id AS film_id, f.title, f.year, f.kind, f.slug, f.parent_id, s.average, s.rating_count, s.csfd_percent, s.csfd_count
                   FROM films f LEFT JOIN film_stats s ON s.film_id=f.id WHERE f.id IN (' . implode(',', $ids) . ')') as $f)
@@ -390,7 +383,7 @@ function prediction_table(array $model, array $scores, array $indexes, array $ra
   <table>
     <tr><th class="num">#</th><th>Film</th><th>Typ</th><?= $rated ? '<th>Tvoje hodnocení</th>' : '' ?><?= RATING_HEADERS ?>
       <th class="num">Odhad pro tebe</th><th class="num">Průměrný divák</th><th class="num">Rozdíl</th><th class="num">Shoda vkusu</th></tr>
-    <?php $rank = 0; foreach ($indexes as $i): $filmId = $model['film_ids'][$i]; $f = $films[$filmId] ?? null; if (!$f) continue;
+    <?php $rank = 0; foreach ($ids as $filmId): $i = $model['film_index'][$filmId]; $f = $films[$filmId] ?? null; if (!$f) continue;
       [$predicted, $cosine] = $scores[$i]; $you = clip_stars($predicted); $average = clip_stars($model['film_average'][$i]); ?>
       <tr><td class="num"><?= ++$rank ?></td><td><?= film_link($f) ?></td>
         <td><?= h($f['kind']) ?><?= $f['kind'] === 'seriál' ? ' <small>(<a href="' . h(url(['view' => 'recommend', 'id' => $userId, 'series' => $filmId])) . '">epizody</a>)</small>' : '' ?></td>
@@ -404,9 +397,9 @@ function prediction_table(array $model, array $scores, array $indexes, array $ra
   <?php
 }
 
-function similar_users(array $model, array $taste, int $id): void
+function similar_users(array $taste, int $id): void
 {
-  $scores = score_users($model, $taste, $id);
+  $scores = score_users(model_path(), $taste, $id);
   arsort($scores);
   $closest = array_slice($scores, 0, 20, true);
   $farthest = array_reverse(array_slice($scores, -20, null, true), true);

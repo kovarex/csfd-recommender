@@ -31,6 +31,8 @@ def download_model(target, release=RELEASE):
         os.remove(target + ".tmp")
         raise ValueError("the model doesn't match its checksum (being published right now?), left for the next run")
     os.chmod(target + ".tmp", 0o644)
+    if os.path.exists(target):  # Kept for going back: mv csfd-model.bin.previous csfd-model.bin
+        os.replace(target, target + ".previous")
     os.replace(target + ".tmp", target)
     with open(done_path, "w") as f:
         f.write(wanted + "\n")

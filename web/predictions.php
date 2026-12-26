@@ -38,7 +38,7 @@ if (!is_string($_GET['films'] ?? ''))
   answer(400, ['error' => 'Neplatné filmy.']);
 $asked = array_slice(array_map('intval', array_filter(explode(',', $_GET['films'] ?? ''), 'ctype_digit')), 0, 1000);
 
-$model = load_model_films(model_path(), array_unique([...array_keys($ratings), ...$asked]));
+$model = load_model(model_path(), array_unique([...array_keys($ratings), ...$asked]));
 if (!$model)
   answer(503, ['error' => 'Model ještě není nahraný.']);
 $taste = fold_in($model, $ratings);

@@ -583,7 +583,7 @@ class CrawlTest(unittest.TestCase):
             self.assertTrue(download_model(target, address))
             with open(target, "rb") as f:
                 self.assertEqual(f.read(), b"second")
-            self.assertEqual(sorted(os.listdir(protected)), ["model.bin", "model.bin.sha256"])
+            self.assertEqual(sorted(os.listdir(protected)), ["model.bin", "model.bin.previous", "model.bin.sha256"])
 
     def test_migration_adds_half_stars_to_old_ratings(self):
         db.create_schema(self.connection)
