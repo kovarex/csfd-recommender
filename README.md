@@ -103,9 +103,8 @@ closest and the most opposite taste vector, with the number of films you both ra
 
 `extension/` (Chrome, Chromium and browsers built on them, Firefox 128+) shows one user's predicted stars on csfd.cz and csfd.sk:
 next to every film title and under ČSFD's percentage on a film's page. Films the user has rated show that rating in
-grey. The user is entered in the extension's window (a name, a ČSFD ID or a profile address). All of the user's
-predictions come at once from `web/predictions.php` and are refreshed once a day, so the server doesn't learn which ČSFD
-pages are open. The predictions change when a new model is uploaded (above) and when the user's ratings are scraped.
+grey. The user is entered in the extension's window (a name, a ČSFD ID or a profile address); nothing else is stored.
+Every page asks `web/predictions.php` for the films on it.
 
 Installing: open `chrome://extensions`, turn on *Developer mode*, click *Load unpacked* and choose the `extension`
 folder. After `git pull`, click the reload arrow on the extension's card there.

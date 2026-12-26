@@ -1,9 +1,8 @@
 <?php
-// The predicted ratings of every film the model knows for one user, as JSON for the browser extension (extension/).
-//   predictions.php?user=63015      a ČSFD user ID, the address of a ČSFD profile, or a user name
-// {"user": {"id", "name", "ratings"}, "model": {"trained_at", "ratings", "rmse"},
-//  "films": {"<film ID>": predicted stars x 10}, "rated": {"<film ID>": stars}}
-// The extension keeps the answer for a day, so the pages it is shown on are never sent here.
+// One user's predicted ratings of the films on a ČSFD page, as JSON for the browser extension (extension/).
+//   predictions.php?user=63015&films=2294,306
+// The user is a ČSFD user ID, the address of a ČSFD profile or a user name. Without films only the user is returned.
+// {"user": {"id", "name", "ratings"}, "films": {"<film ID>": predicted stars}, "rated": {"<film ID>": stars}}
 require __DIR__ . '/lib.php';
 require __DIR__ . '/model.php';
 
@@ -34,20 +33,25 @@ if (!$users)
 $user = $users[0];
 $id = (int)$user['id'];
 
-$model = load_model(model_path(), false);
+$ratings = user_ratings($id);
+if (!is_string($_GET['films'] ?? ''))
+  answer(400, ['error' => 'Neplatné filmy.']);
+$asked = array_slice(array_map('intval', array_filter(explode(',', $_GET['films'] ?? ''), 'ctype_digit')), 0, 1000);
+
+$model = load_model_films(model_path(), array_unique([...array_keys($ratings), ...$asked]));
 if (!$model)
   answer(503, ['error' => 'Model ještě není nahraný.']);
-$ratings = user_ratings($id);
 $taste = fold_in($model, $ratings);
 if (!$taste || $taste['films'] < 10)
   answer(422, ['error' => 'Uživatel má málo hodnocení, je potřeba aspoň 10 filmů, které model zná.']);
 
+$asked = array_flip($asked);
 $films = [];
 foreach (score_films($model, $taste) as $i => [$predicted])
-  $films[$model['film_ids'][$i]] = (int)round(clip_stars($predicted) * 10);
+  if (isset($asked[$model['film_ids'][$i]]))
+    $films[$model['film_ids'][$i]] = round(clip_stars($predicted), 1);
 answer(200, [
   'user' => ['id' => $id, 'name' => $user['name'] ?? "Uživatel $id", 'ratings' => count($ratings)],
-  'model' => ['trained_at' => $model['trained_at'], 'ratings' => $model['ratings'], 'rmse' => $model['validation_rmse']],
   'films' => (object)$films,
-  'rated' => (object)$ratings,
+  'rated' => (object)array_intersect_key($ratings, $asked),
 ]);

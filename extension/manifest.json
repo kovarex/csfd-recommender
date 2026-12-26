@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
   "name": "ČSFD: můj odhad",
-  "version": "1.1",
-  "description": "U filmů na ČSFD ukazuje, kolik hvězdiček bys jim nejspíš dal(a).",
+  "version": "2.0",
+  "description": "U filmů na ČSFD ukazuje, kolik hvězdiček bys jim nejspíš dal(a) podle svých dosavadních hodnocení.",
   "permissions": ["storage"],
-  "host_permissions": ["https://csfd-recommender.com/*", "https://www.csfd.cz/*", "https://www.csfd.sk/*"],
+  "host_permissions": ["https://www.csfd.cz/*", "https://www.csfd.sk/*"],
   "background": { "service_worker": "background.js", "scripts": ["background.js"] },
-  "browser_specific_settings": { "gecko": { "id": "odhady@csfd-recommender.com", "strict_min_version": "128.0" } },
+  "browser_specific_settings": { "gecko": { "id": "odhady@csfd-recommender.com", "strict_min_version": "128.0",
+    "data_collection_permissions": { "required": ["browsingActivity"] } } },
   "content_scripts": [
     {
       "matches": ["https://www.csfd.cz/*", "https://www.csfd.sk/*"],

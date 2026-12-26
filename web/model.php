@@ -8,7 +8,7 @@ function model_path(): string
   return config()['web']['model'] ?? '/home/protected/csfd-model.bin';
 }
 
-/** The users (only needed for score_users) can be left out, which saves reading about half of the file. */
+/** The users (only needed for score_users) can be left out, which saves reading a large part of the file. */
 function load_model(string $path, bool $withUsers = true): ?array
 {
   $file = @fopen($path, 'rb');
@@ -35,6 +35,39 @@ function load_model(string $path, bool $withUsers = true): ?array
   }
   fclose($file);
   $model['film_index'] = array_flip($model['film_ids']);
+  return $model;
+}
+
+/** The model of the given films only (those it knows), for a quick answer about a few films: fold_in and score_films
+ *  work with it as with the whole one. Reads only these films' vectors from the file. */
+function load_model_films(string $path, array $filmIds): ?array
+{
+  $file = @fopen($path, 'rb');
+  if ($file === false)
+    return null;
+  $model = json_decode(fgets($file), true);
+  $start = ftell($file);
+  $films = $model['films'];
+  $rowBytes = 4 * $model['factors'];
+  $index = array_flip(unpack('V*', stream_get_contents($file, 4 * $films)));  // film ID => row, counted from 1
+  $bias = stream_get_contents($file, 4 * $films);
+  $rows = [];
+  foreach ($filmIds as $filmId)
+    if (isset($index[$filmId]))
+      $rows[$filmId] = $index[$filmId] - 1;
+  asort($rows);
+  $model['film_ids'] = array_keys($rows);
+  $model['film_index'] = array_flip($model['film_ids']);
+  $model['film_bias'] = [];
+  $model['film_vectors'] = '';
+  $vectors = $start + 17 * $films;  // After the IDs, biases, counts and averages (4 bytes each) and flags (1 byte).
+  foreach ($rows as $row)
+  {
+    $model['film_bias'][] = unpack('g', $bias, 4 * $row)[1];
+    fseek($file, $vectors + $rowBytes * $row);
+    $model['film_vectors'] .= fread($file, $rowBytes);
+  }
+  fclose($file);
   return $model;
 }
 

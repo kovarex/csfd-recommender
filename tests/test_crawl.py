@@ -513,7 +513,7 @@ class CrawlTest(unittest.TestCase):
             cursor.executemany("INSERT INTO ratings (user_id, film_id, stars, half) VALUES (7, %s, %s, %s)",
                                [(i + 1, int(s), int(s * 2) % 2) for i, s in enumerate(stars)])
         vector, bias = fold_in(model, np.arange(20), np.array(stars, np.float32))
-        expected = np.clip(3 + bias + model["film_vectors"] @ vector, 0, 5) * 10
+        expected = np.clip(3 + bias + model["film_vectors"] @ vector, 0, 5)
         with tempfile.TemporaryDirectory() as directory:
             model_path, config_path = os.path.join(directory, "model.bin"), os.path.join(directory, "web.ini")
             kinds = pd.DataFrame({"kind": "film"}, index=pd.Index(model["film_ids"], name="film_id"))
@@ -532,8 +532,9 @@ class CrawlTest(unittest.TestCase):
             self.addCleanup(server.wait)
             self.addCleanup(server.terminate)
 
-            def get(user):
-                request = urllib.request.Request(f"http://{address}/predictions.php?user={urllib.parse.quote(user)}",
+            def get(user, films=""):
+                query = urllib.parse.urlencode({"user": user, "films": films})
+                request = urllib.request.Request(f"http://{address}/predictions.php?{query}",
                                                  headers={"Accept-Encoding": "gzip"})
                 for attempt in range(50):
                     try:
@@ -548,11 +549,12 @@ class CrawlTest(unittest.TestCase):
                 return json.loads(gzip.decompress(response.read()))
 
             for user in ("7", "Žižka", "https://www.csfd.cz/uzivatel/7-zizka/prehled/"):
-                answer = get(user)
-                self.assertEqual(answer["user"], {"id": 7, "name": "Žižka", "ratings": 20})
-            self.assertEqual(answer["rated"]["1"], 4.5)
-            self.assertEqual(len(answer["films"]), films)
-            np.testing.assert_allclose([answer["films"][str(i + 1)] for i in range(films)], expected, atol=0.51)
+                self.assertEqual(get(user), {"user": {"id": 7, "name": "Žižka", "ratings": 20}, "films": {}, "rated": {}})
+            answer = get("7", "31,1,40,999,x")
+            self.assertEqual(answer["rated"], {"1": 4.5})
+            self.assertEqual(set(answer["films"]), {"1", "31", "40"})  # The model doesn't know the film 999.
+            for film, stars in answer["films"].items():
+                self.assertAlmostEqual(stars, expected[int(film) - 1], delta=0.051)
             self.assertIn("málo hodnocení", get("8")["error"])
             self.assertIn("není", get("nikdo")["error"])
 

@@ -52,8 +52,11 @@
     return element;
   }
 
+  let version = 0;  // Goes up with every change of the user.
+
   async function update()
   {
+    const asked = version;
     const targets = [];
     const collect = (selector, id, place) =>
     {
@@ -74,15 +77,33 @@
     collect(PERCENTAGES, () => filmId(location.pathname), (average, film, user) => average.after(box(film, user)));
     if (!targets.length)
       return;
-    const { result } = await chrome.runtime.sendMessage({ type: 'films', ids: [...new Set(targets.map(t => t.film))] });
+    const { user } = await chrome.storage.sync.get('user');
+    if (!user)
+      return;
+    const films = [...new Set(targets.map(t => t.film))].join();
+    const { result, error } = await chrome.runtime.sendMessage({ user: user.id, films });
+    if (error)
+      throw new Error(error);
+    if (asked !== version)  // The user was changed meanwhile.
+      return;
     for (const { film, place } of targets)
-      if (result?.films[film])
-        place(result.films[film], result.user);
+      if (film in result.films || film in result.rated)
+        place({ predicted: result.films[film] ?? null, rated: result.rated[film] ?? null }, result.user);
   }
+
+  const run = () => update().catch(error => console.debug('ČSFD odhad:', error));
+  chrome.storage.onChanged.addListener(changes =>
+  {
+    if (!changes.user)
+      return;
+    version++;
+    document.querySelectorAll('.csfd-odhad, .csfd-odhad-box').forEach(element => element.remove());
+    document.querySelectorAll(`${TITLES}, ${PERCENTAGES}`).forEach(element => delete element.dataset[MARK]);
+    run();
+  });
 
   // ČSFD loads parts of pages later (tabs, paging, the home page's boxes).
   let scheduled = false;
-  const run = () => update().catch(error => console.debug('ČSFD odhad:', error));
   new MutationObserver(() =>
   {
     if (scheduled)
