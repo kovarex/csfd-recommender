@@ -301,6 +301,8 @@ function recommended_films(array $taste, int $userId, string $list, array $ratin
   $ranked = [];
   foreach (score_films($model, $taste) as $i => [$predicted, $cosine])
   {
+    if ($model['film_counts'][$i] < $min)
+      continue;
     $difference = clip_stars($predicted) - clip_stars($model['film_average'][$i]);
     $ranked[$model['film_ids'][$i]] = ['best' => $predicted, 'above' => $difference, 'below' => -$difference,
                                        'match' => $cosine, 'opposite' => -$cosine][$list];
@@ -316,7 +318,7 @@ function recommended_films(array $taste, int $userId, string $list, array $ratin
 }
 
 /**
- * [film ID => true] for the chosen kinds with at least $min ratings. ANTHOLOGY_EPISODE stands for the episodes of anthologies (see
+ * [film ID => true] for the chosen kinds with at least $min ratings (episodes also with fewer). ANTHOLOGY_EPISODE stands for the episodes of anthologies (see
  * ANTHOLOGY_MIN_SPREAD); such series are then offered by episode instead of as a whole.
  */
 function allowed_films(array $kinds, int $min): array
@@ -333,9 +335,9 @@ function allowed_films(array $kinds, int $min): array
     if ($anthologies)
     {
       $list = implode(',', $anthologies);
-      $allowed += id_set("SELECT f.id FROM films f JOIN film_stats s ON s.film_id=f.id AND s.rating_count >= ?
-                          WHERE f.kind='epizoda' AND (f.parent_id IN ($list)
-                          OR f.parent_id IN (SELECT id FROM films WHERE parent_id IN ($list)))", [$min]);
+      // Whatever their number of ratings: looking it up for every episode took 50 s on NFS, the model knows it too.
+      $allowed += id_set("SELECT id FROM films WHERE kind='epizoda' AND (parent_id IN ($list)
+                          OR parent_id IN (SELECT id FROM films WHERE parent_id IN ($list)))");
       foreach ($anthologies as $seriesId)
         unset($allowed[$seriesId]);
     }

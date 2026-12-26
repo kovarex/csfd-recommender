@@ -32,13 +32,15 @@ function load_model(string $path, array $filmIds): ?array
   $rows = array_values($rows);
   $model['film_index'] = array_flip($model['film_ids']);
   $bias = stream_get_contents($file, 4 * $films);
-  $average = stream_get_contents($file, 4 * $films, $start + 12 * $films);  // After the IDs, biases and counts.
-  $model['film_bias'] = $model['film_average'] = [];
+  $counts = stream_get_contents($file, 4 * $films);
+  $average = stream_get_contents($file, 4 * $films);
+  $model['film_bias'] = $model['film_counts'] = $model['film_average'] = [];
   $model['film_vectors'] = '';
   $vectors = $start + 17 * $films;  // After the averages and flags (1 byte each).
   foreach ($rows as $row)
   {
     $model['film_bias'][] = unpack('g', $bias, 4 * $row)[1];
+    $model['film_counts'][] = unpack('V', $counts, 4 * $row)[1];
     $model['film_average'][] = unpack('g', $average, 4 * $row)[1];
     fseek($file, $vectors + $rowBytes * $row);
     $model['film_vectors'] .= fread($file, $rowBytes);
