@@ -4,7 +4,7 @@
   const TITLES = 'a.film-title-name[href*="/film/"]';
   const PERCENTAGES = '.film-rating-average';
   const MARK = 'csfdOdhad';
-  const format = stars => stars.toFixed(1).replace('.', ',');
+  const percent = stars => Math.round(stars * 20) + ' %';
   const formatRated = stars => stars === 0 ? 'odpad' : String(stars).replace('.', ',') + ' ★';
 
   // /film/70665-cerne-zrcadlo/123-epizoda/prehled/ is the episode 123 of the series 70665.
@@ -18,7 +18,7 @@
   {
     const lines = [];
     if (film.predicted !== null)
-      lines.push(`Odhad pro uživatele ${user.name}: ${format(film.predicted)} ★ (${Math.round(film.predicted * 20)} %)`);
+      lines.push(`Odhad pro uživatele ${user.name}: ${percent(film.predicted)}`);
     if (film.rated !== null)
       lines.push(`Hodnocení uživatele ${user.name}: ${formatRated(film.rated)}` +
                  (film.predicted !== null ? ' (odhad z něj už vychází)' : ''));
@@ -29,7 +29,7 @@
   {
     const element = document.createElement('span');
     element.className = 'csfd-odhad' + (film.rated !== null ? ' csfd-odhad-rated' : '');
-    element.textContent = film.rated !== null ? '✓ ' + formatRated(film.rated) : format(film.predicted) + ' ★';
+    element.textContent = film.rated !== null ? '✓ ' + formatRated(film.rated) : percent(film.predicted);
     element.title = describe(film, user);
     return element;
   }
@@ -45,7 +45,7 @@
       row.appendChild(document.createElement('b')).textContent = text;
     };
     if (film.predicted !== null)
-      add(`Odhad pro ${user.name}:`, `${format(film.predicted)} ★ (${Math.round(film.predicted * 20)} %)`);
+      add(`Odhad pro ${user.name}:`, percent(film.predicted));
     if (film.rated !== null)
       add('Hodnoceno:', formatRated(film.rated));
     element.title = describe(film, user);

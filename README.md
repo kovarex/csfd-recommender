@@ -103,7 +103,7 @@ closest and the most opposite taste vector, with the number of films you both ra
 
 ## Browser extension
 
-`extension/` (Chrome, Chromium and browsers built on them, Firefox 142+) shows one user's predicted stars on csfd.cz and csfd.sk:
+`extension/` (Chrome, Chromium and browsers built on them, Firefox 142+) shows one user's predictions in percent on csfd.cz and csfd.sk:
 next to every film title and under ČSFD's percentage on a film's page. Films the user has rated show that rating in
 grey. The user is entered in the extension's window (a name, a ČSFD ID or a profile address); nothing else is stored.
 Every page asks `web/predictions.php` for the films on it.

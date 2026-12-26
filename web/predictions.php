@@ -49,7 +49,7 @@ $asked = array_flip($asked);
 $films = [];
 foreach (score_films($model, $taste) as $i => [$predicted])
   if (isset($asked[$model['film_ids'][$i]]))
-    $films[$model['film_ids'][$i]] = round(clip_stars($predicted), 1);
+    $films[$model['film_ids'][$i]] = round(clip_stars($predicted), 2);
 answer(200, [
   'user' => ['id' => $id, 'name' => $user['name'] ?? "Uživatel $id", 'ratings' => count($ratings)],
   'films' => (object)$films,

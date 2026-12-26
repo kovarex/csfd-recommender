@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Můj odhad pro ČSFD",
-  "version": "2.1",
-  "description": "U filmů na ČSFD ukazuje, kolik hvězdiček bys jim nejspíš dal(a) podle svých dosavadních hodnocení.",
+  "version": "2.2",
+  "description": "U filmů na ČSFD ukazuje, na kolik procent by se ti nejspíš líbily, podle tvých dosavadních hodnocení.",
   "permissions": ["storage"],
   "host_permissions": ["https://www.csfd.cz/*", "https://www.csfd.sk/*"],
   "background": { "service_worker": "background.js", "scripts": ["background.js"] },

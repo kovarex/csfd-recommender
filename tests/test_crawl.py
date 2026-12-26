@@ -556,7 +556,7 @@ class CrawlTest(unittest.TestCase):
             self.assertEqual(answer["rated"], {"1": 4.5})
             self.assertEqual(set(answer["films"]), {"1", "31", "40"})  # The model doesn't know the film 999.
             for film, stars in answer["films"].items():
-                self.assertAlmostEqual(stars, expected[int(film) - 1], delta=0.051)
+                self.assertAlmostEqual(stars, expected[int(film) - 1], delta=0.0051)
             self.assertIn("málo hodnocení", get("8")["error"])
             self.assertIn("není", get("nikdo")["error"])
 
