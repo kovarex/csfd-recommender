@@ -102,6 +102,11 @@ prediction for you differs from the prediction for an average viewer, match/oppo
 vector and the film's, which ignores how good the film is). `python3 -m ml.twins --user 63015` lists the users with the
 closest and the most opposite taste vector, with the number of films you both rated and the average difference.
 
+The pages remember results that take long (`web/cache.php`, files in PHP's temporary folder): a page shows the
+remembered result at once and an old one is computed again after the page was sent. `csfd/warm_pages.py` opens the main
+pages and those of the priority users on every run of the scraper. `cache=off` in `[web]` turns it off. The last line of
+every page says how long it took and how much of that the database.
+
 ## Browser extension
 
 `extension/` (Chrome, Chromium and browsers built on them, Firefox 142+) shows one user's predictions in percent on csfd.cz and csfd.sk:

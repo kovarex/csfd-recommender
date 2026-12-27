@@ -21,12 +21,32 @@ function load_model(string $path, array $filmIds): ?array
   $start = ftell($file);
   $films = $model['films'];
   $rowBytes = vector_bytes($model);
-  $index = array_flip(unpack('V*', stream_get_contents($file, 4 * $films)));  // film ID => row, counted from 1
+  $ids = stream_get_contents($file, 4 * $films);  // Ascending.
   $rows = [];
-  foreach ($filmIds as $filmId)
-    if (isset($index[$filmId]))
-      $rows[$filmId] = $index[$filmId] - 1;
-  unset($index);
+  if (count($filmIds) < 5000)
+    foreach ($filmIds as $filmId)
+    {
+      $low = 0;
+      $high = $films - 1;
+      while ($low < $high)
+      {
+        $middle = ($low + $high) >> 1;
+        if (unpack('V', $ids, 4 * $middle)[1] < $filmId)
+          $low = $middle + 1;
+        else
+          $high = $middle;
+      }
+      if ($films && unpack('V', $ids, 4 * $low)[1] === $filmId)
+        $rows[$filmId] = $low;
+    }
+  else
+  {
+    $index = array_flip(unpack('V*', $ids));  // film ID => row, counted from 1
+    foreach ($filmIds as $filmId)
+      if (isset($index[$filmId]))
+        $rows[$filmId] = $index[$filmId] - 1;
+    unset($index);
+  }
   asort($rows);
   $model['film_ids'] = array_keys($rows);
   $rows = array_values($rows);
@@ -209,4 +229,24 @@ function score_users(string $path, array $taste, int $exceptId): array
   }
   fclose($file);
   return $scores;
+}
+
+/**
+ * A user's name, ratings and taste (from fold_in, null without a model or known films), remembered: new ratings are taken after 10 minutes. "version"
+ * changes with the ratings and the model, for keys of results computed from the profile. null when there is no such user.
+ */
+function user_profile(int $id): ?array
+{
+  $compute = function () use ($id)
+  {
+    $user = query('SELECT name FROM users WHERE id=?', [$id])[0] ?? null;
+    if (!$user)
+      return null;
+    $ratings = user_ratings($id);
+    $model = load_model(model_path(), array_keys($ratings));
+    return ['id' => $id, 'name' => $user['name'] ?? "Uživatel $id", 'ratings' => $ratings,
+            'taste' => $model ? fold_in($model, $ratings) : null,
+            'version' => md5(json_encode([$ratings, @filemtime(model_path()), @filesize(model_path())]))];
+  };
+  return cached(['profile', $id, @filemtime(model_path()), @filesize(model_path())], 600, $compute, 86400) ?? $compute();
 }

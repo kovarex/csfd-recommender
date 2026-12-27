@@ -1,8 +1,10 @@
 import configparser
+import glob
 import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -514,6 +516,10 @@ class CrawlTest(unittest.TestCase):
             cursor.execute("INSERT INTO users (id, name, rating_count) VALUES (7, 'Žižka', 20), (8, 'Nový', 0)")
             cursor.executemany("INSERT INTO ratings (user_id, film_id, stars, half) VALUES (7, %s, %s, %s)",
                                [(i + 1, int(s), int(s * 2) % 2) for i, s in enumerate(stars)])
+            cursor.executemany("INSERT INTO films (id, slug, title, year, kind) VALUES (%s, 'x', %s, 2000, 'film')",
+                               [(i, f"Film {i}") for i in range(1, films + 1)])
+            cursor.executemany("INSERT INTO film_stats (film_id, rating_count, average, kind) VALUES (%s, 100, 3, 'film')",
+                               [(i,) for i in range(1, films + 1)])
         vector, bias = fold_in(model, np.arange(20), np.array(stars, np.float32))
         expected = np.clip(3 + bias + model["film_vectors"] @ vector, 0, 5)
         with tempfile.TemporaryDirectory() as directory:
@@ -522,7 +528,7 @@ class CrawlTest(unittest.TestCase):
             publish(model, kinds, pd.Series(300, index=model["user_ids"]), model_path, 1, 1, 0)
             with open(config_path, "w") as f:
                 f.write("[mysql]\n" + "".join(f"{key} = {value}\n" for key, value in self.config["mysql"].items())
-                        + f"[web]\nmodel = {model_path}\n")
+                        + f"[web]\nmodel = {model_path}\ncache = {directory}/cache\n")
             with socket.socket() as free:
                 free.bind(("127.0.0.1", 0))
                 address = f"127.0.0.1:{free.getsockname()[1]}"
@@ -559,6 +565,27 @@ class CrawlTest(unittest.TestCase):
                 self.assertAlmostEqual(stars, expected[int(film) - 1], delta=0.02)  # Rounded vectors.
             self.assertIn("málo hodnocení", get("8")["error"])
             self.assertIn("není", get("nikdo")["error"])
+
+            # A new rating: the remembered answer first, computed again once it was sent; then the new one.
+            with self.connection.cursor() as cursor:
+                cursor.execute("INSERT INTO ratings (user_id, film_id, stars, half) VALUES (7, 31, 5, 0)")
+            self.assertNotIn("31", get("7", "31")["rated"])
+            for path in glob.glob(os.path.join(directory, "cache", "*.json")):
+                os.utime(path, (time.time() - 3600,) * 2)
+            self.assertNotIn("31", get("7", "31")["rated"])
+            self.assertEqual(get("7", "31")["rated"], {"31": 5})
+
+            for page in ("", "?view=users", "?view=films", "?view=user&id=7", "?view=recommend&id=7&min=1", "?view=extension",
+                         "?view=recommend&id=7&min=1&list=below", "?view=recommend&id=7&list=users", "?view=film&id=1"):
+                for _ in range(2):  # Computed, then remembered.
+                    with urllib.request.urlopen(f"http://{address}/{page}") as response:
+                        text = response.read().decode()
+                    self.assertTrue(text.rstrip().endswith("</html>"), page)
+                    self.assertNotRegex(text, "Warning|Fatal|Deprecated|Notice")
+                if "view=recommend" in page and "users" not in page:  # The unrated films, by the prediction.
+                    order = [int(film) for film in re.findall(r"view=film&amp;id=(\d+)", text)]
+                    unrated = [film for film in range(21, films + 1) if film != 31]
+                    self.assertEqual(set(order), set(unrated))
 
     def test_new_published_model_is_taken_once(self):
         with tempfile.TemporaryDirectory() as release, tempfile.TemporaryDirectory() as protected:

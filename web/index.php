@@ -1,8 +1,11 @@
 <?php
 // Browser for the scraped ČSFD ratings database.
 require __DIR__ . '/lib.php';
+require __DIR__ . '/cache.php';
 require __DIR__ . '/model.php';
 
+ini_set('zlib.output_compression', '0');  // finish_page() compresses.
+ob_start();
 require_password();
 $view = $_GET['view'] ?? 'overview';
 $id = (int)($_GET['id'] ?? 0);
@@ -21,18 +24,19 @@ switch ($view)
   default: overview_page();
 }
 footer_html();
+finish_page();
 
 function overview_page(): void
 {
   header_html('Přehled');
-  $statuses = query('SELECT status, COUNT(*) AS users, SUM(rating_count) AS ratings FROM users GROUP BY status');
+  $statuses = cached(['statuses'], 600, fn() => query('SELECT status, COUNT(*) AS users, SUM(rating_count) AS ratings FROM users GROUP BY status'));
   $ratings = array_sum(array_column($statuses, 'ratings'));
   $existing = 0;
   foreach ($statuses as $s)
     if ($s['status'] != 3)
       $existing += $s['users'];
   $next = (int)(value("SELECT value FROM crawl_state WHERE name='next_user_id'") ?? 1);
-  $films = value('SELECT COUNT(*) FROM films');
+  $films = cached(['film count'], 3600, fn() => value('SELECT COUNT(*) FROM films'));
   $credits = value('SELECT credits_remaining FROM crawl_runs WHERE credits_remaining IS NOT NULL ORDER BY id DESC LIMIT 1');
   $statsAt = value("SELECT value FROM crawl_state WHERE name='film_stats_at'");
   $statsStartedAt = value("SELECT value FROM crawl_state WHERE name='film_stats_started_at'");
@@ -99,12 +103,13 @@ function users_page(int $offset): void
     <?php if ($q !== ''): ?><a href="<?= h(url(['view' => 'users', 'sort' => $sort, 'dir' => $direction])) ?>">zrušit</a><?php endif ?>
   </form>
   <?php
-  $total = (int)value("SELECT COUNT(*) FROM users WHERE $where", $params);
+  $total = cached(['user count', $where, $params], 600, fn() => (int)value("SELECT COUNT(*) FROM users WHERE $where", $params));
   echo '<p class="note">' . n($total) . ' uživatelů</p>';
   echo pager($total);
   $order = $columns[$sort] . ' ' . strtoupper($direction) . ($sort === 'id' ? '' : ', id');
-  $rows = query("SELECT id AS user_id, name, slug, rating_count, scraped_at FROM users WHERE $where
-                 ORDER BY $order LIMIT " . PAGE_SIZE . ' OFFSET ' . $offset, $params);
+  $rows = cached(['user list', $where, $params, $order, $offset], 600, fn() => query(
+    "SELECT id AS user_id, name, slug, rating_count, scraped_at FROM users WHERE $where
+     ORDER BY $order LIMIT " . PAGE_SIZE . ' OFFSET ' . $offset, $params));
   ?>
   <table>
     <tr><th class="num">#</th><?= sort_header('Uživatel', 'name', 'asc') ?><?= sort_header('ID', 'id', 'asc', 'num') ?>
@@ -191,7 +196,7 @@ function films_page(int $offset): void
   </form>
   <?php
   $started = microtime(true);
-  $total = (int)value("SELECT COUNT(*) FROM film_stats s WHERE $where", $params);
+  $total = cached(['film list count', $where, $params], 3600, fn() => (int)value("SELECT COUNT(*) FROM film_stats s WHERE $where", $params));
   $counted = microtime(true);
   if (!value('SELECT 1 FROM film_stats LIMIT 1'))
     echo '<p class="note">Statistiky filmů se ještě nepřepočítaly, objeví se po dalším běhu scraperu.</p>';
@@ -203,10 +208,10 @@ function films_page(int $offset): void
   $index = $sort === 'average' && $min >= 20 ? 'FORCE INDEX (' . ($kind !== '' ? 'kind_count' : 'rating_count') . ')' : '';
   // The page's IDs are picked from the index alone; only those rows are then read, because reading the row and the
   // film of every film above the minimum before sorting took 10 s on NFS.
-  $rows = query("SELECT STRAIGHT_JOIN f.id AS film_id, f.title, f.year, f.kind, f.slug, f.parent_id, s.rating_count, s.average, s.csfd_percent, s.csfd_count
+  $rows = cached(['film list', $where, $params, $order, $offset], 3600, fn() => query("SELECT STRAIGHT_JOIN f.id AS film_id, f.title, f.year, f.kind, f.slug, f.parent_id, s.rating_count, s.average, s.csfd_percent, s.csfd_count
                  FROM (SELECT s.film_id FROM film_stats s $index WHERE $where
                        ORDER BY $order LIMIT " . PAGE_SIZE . ' OFFSET ' . $offset . ") page
-                 JOIN film_stats s ON s.film_id=page.film_id JOIN films f ON f.id=s.film_id ORDER BY $order", $params);
+                 JOIN film_stats s ON s.film_id=page.film_id JOIN films f ON f.id=s.film_id ORDER BY $order", $params));
   printf("<!-- count %.2f s, rows %.2f s -->\n", $counted - $started, microtime(true) - $counted);
   ?>
   <table>
@@ -222,11 +227,12 @@ function films_page(int $offset): void
 
 function recommend_page(int $id): void
 {
-  $user = query('SELECT * FROM users WHERE id=?', [$id])[0] ?? null;
-  $name = $user['name'] ?? "Uživatel $id";
-  header_html("Doporučení: $name");
-  $ratings = user_ratings($id);
-  $model = load_model(model_path(), array_keys($ratings));
+  $started = microtime(true);
+  $profile = user_profile($id);
+  header_html('Doporučení: ' . ($profile['name'] ?? "Uživatel $id"));
+  $ratings = $profile['ratings'] ?? [];
+  $taste = $profile['taste'] ?? null;
+  $model = load_model(model_path(), []);
   if (!$model)
   {
     echo '<p class="note">Model ještě není nahraný. Nahraje ho update-model.sh z PC po natrénování.</p>';
@@ -252,8 +258,6 @@ function recommend_page(int $id): void
   echo '<p class="filters">' . implode(' · ', $tabs) . '</p>';
   echo '<p class="note">' . h(RECOMMEND_LISTS[$list][1]) . '</p>';
 
-  $started = microtime(true);
-  $taste = fold_in($model, $ratings);
   if (!$taste || $taste['films'] < 10)
   {
     echo '<p class="note">Na doporučení je potřeba aspoň 10 hodnocení filmů, které model zná.</p>';
@@ -263,7 +267,7 @@ function recommend_page(int $id): void
   if ($series)
     series_episodes($taste, $id, $ratings, $series);
   elseif ($list === 'users')
-    similar_users($taste, $id);
+    similar_users($taste, $id, $profile['version']);
   else
   {
     ?>
@@ -283,39 +287,57 @@ function recommend_page(int $id): void
       <button>Zobrazit</button>
     </form>
     <?php
-    recommended_films($taste, $id, $list, $ratings, $genre, $kinds, $min, $documentaries);
+    recommended_films($profile, $list, $genre, $kinds, $min, $documentaries);
   }
   echo '<p class="note">Model natrénován ' . h(local_time($model['trained_at'])) . ' na ' . n($model['ratings']) .
        ' hodnoceních (průměrná chyba odhadu ' . number_format($model['validation_rmse'], 2, ',', '') . ' hvězdičky). ' .
-       'Vkus spočítán z ' . n($taste['films']) . ' hodnocení za ' . number_format(microtime(true) - $started, 1, ',', '') . ' s.</p>';
+       'Vkus spočítán z ' . n($taste['films']) . ' hodnocení, stránka za ' . number_format(microtime(true) - $started, 1, ',', '') . ' s.</p>';
 }
 
-function recommended_films(array $taste, int $userId, string $list, array $ratings, string $genre,
-                           array $kinds, int $min, bool $documentaries): void
+function recommended_films(array $profile, string $list, string $genre, array $kinds, int $min, bool $documentaries): void
 {
-  $films = array_diff_key(allowed_films($kinds, $min), $ratings);
-  if ($genre !== '')
-    $films = array_intersect_key($films, id_set('SELECT film_id FROM film_genres WHERE genre=?', [$genre]));
-  if (!$documentaries)
-    $films = array_diff_key($films, id_set("SELECT film_id FROM film_genres WHERE genre='dokumentarni'"));
-  $model = load_model(model_path(), array_keys($films));
-  $ranked = [];
-  foreach (score_films($model, $taste) as $i => [$predicted, $cosine])
-  {
-    if ($model['film_counts'][$i] < $min)
-      continue;
-    $difference = clip_stars($predicted) - clip_stars($model['film_average'][$i]);
-    $ranked[$model['film_ids'][$i]] = ['best' => $predicted, 'above' => $difference, 'below' => -$difference,
-                                       'match' => $cosine, 'opposite' => -$cosine][$list];
-  }
-  arsort($ranked);
-  $top = array_slice($ranked, 0, 50, true);
-  if (!$top)
+  // All lists at once: ranking the films takes much longer than sorting them, and the other lists are one click away.
+  $lists = cached(['recommended', $profile['version'], $genre, $kinds, $min, $documentaries], 4 * 3600,
+                  fn() => ranked_lists($profile, $genre, $kinds, $min, $documentaries));
+  if (!$lists)
   {
     echo '<p class="note">Žádné filmy neodpovídají filtru.</p>';
     return;
   }
-  prediction_table($taste, array_keys($top), $ratings, $userId);
+  prediction_table($profile['taste'], $lists[$list], $profile['ratings'], $profile['id']);
+}
+
+/** The first 50 film IDs of every list in RECOMMEND_LISTS that has films. */
+function ranked_lists(array $profile, string $genre, array $kinds, int $min, bool $documentaries): array
+{
+  $films = array_diff_key(array_fill_keys(cached(['allowed films', $kinds, $min], 4 * 3600,
+                                                 fn() => array_keys(allowed_films($kinds, $min))), true), $profile['ratings']);
+  $ofGenre = fn($key) => array_fill_keys(cached(['films of genre', $key], 86400,
+    fn() => array_keys(id_set('SELECT film_id FROM film_genres WHERE genre=?', [$key]))), true);
+  if ($genre !== '')
+    $films = array_intersect_key($films, $ofGenre($genre));
+  if (!$documentaries)
+    $films = array_diff_key($films, $ofGenre('dokumentarni'));
+  $model = load_model(model_path(), array_keys($films));
+  $best = $above = $match = [];
+  foreach (score_films($model, $profile['taste']) as $i => [$predicted, $cosine])
+  {
+    if ($model['film_counts'][$i] < $min)
+      continue;
+    $filmId = $model['film_ids'][$i];
+    $best[$filmId] = $predicted;
+    $above[$filmId] = clip_stars($predicted) - clip_stars($model['film_average'][$i]);
+    $match[$filmId] = $cosine;
+  }
+  if (!$best)
+    return [];
+  arsort($best);
+  arsort($above);
+  arsort($match);
+  $first = fn($ranked) => array_slice(array_keys($ranked), 0, 50);
+  $last = fn($ranked) => array_reverse(array_slice(array_keys($ranked), -50));
+  return ['best' => $first($best), 'above' => $first($above), 'below' => $last($above),
+          'match' => $first($match), 'opposite' => $last($match)];
 }
 
 /**
@@ -378,8 +400,10 @@ function prediction_table(array $taste, array $ids, array $ratings, int $userId)
   $model = load_model(model_path(), $ids);
   $scores = iterator_to_array(score_films($model, $taste));
   $films = [];
-  foreach (query('SELECT f.id AS film_id, f.title, f.year, f.kind, f.slug, f.parent_id, s.average, s.rating_count, s.csfd_percent, s.csfd_count
-                  FROM films f LEFT JOIN film_stats s ON s.film_id=f.id WHERE f.id IN (' . implode(',', $ids) . ')') as $f)
+  $rows = cached(['films', $ids], 4 * 3600, fn() => query(
+    'SELECT f.id AS film_id, f.title, f.year, f.kind, f.slug, f.parent_id, s.average, s.rating_count, s.csfd_percent, s.csfd_count
+     FROM films f LEFT JOIN film_stats s ON s.film_id=f.id WHERE f.id IN (' . implode(',', $ids) . ')'));
+  foreach ($rows as $f)
     $films[(int)$f['film_id']] = $f;
   $rated = array_intersect_key($ratings, array_flip($ids)) !== [];
   ?>
@@ -400,12 +424,14 @@ function prediction_table(array $taste, array $ids, array $ratings, int $userId)
   <?php
 }
 
-function similar_users(array $taste, int $id): void
+function similar_users(array $taste, int $id, string $version): void
 {
-  $scores = score_users(model_path(), $taste, $id);
-  arsort($scores);
-  $closest = array_slice($scores, 0, 20, true);
-  $farthest = array_reverse(array_slice($scores, -20, null, true), true);
+  [$closest, $farthest] = cached(['similar users', $version], 86400, function () use ($taste, $id)
+  {
+    $scores = score_users(model_path(), $taste, $id);
+    arsort($scores);
+    return [array_slice($scores, 0, 20, true), array_reverse(array_slice($scores, -20, null, true), true)];
+  });
   $ids = array_merge(array_keys($closest), array_keys($farthest));
   if (!$ids)
     return;
@@ -420,8 +446,9 @@ function similar_users(array $taste, int $id): void
       <tr><th>Uživatel</th><th class="num">Hodnocení</th><th class="num">Shoda vkusu</th><th class="num">Společných filmů</th>
         <th class="num">Průměrný rozdíl</th></tr>
       <?php foreach ($group as $userId => $cosine):
-        $common = query('SELECT COUNT(*) AS c, AVG(ABS(CAST(a.stars * 2 + a.half AS SIGNED) - CAST(b.stars * 2 + b.half AS SIGNED))) / 2 AS d FROM ratings a
-                         JOIN ratings b ON b.user_id=? AND b.film_id=a.film_id WHERE a.user_id=?', [$userId, $id])[0];
+        $common = cached(['common films', $userId, $version], 86400, fn() => query(
+          'SELECT COUNT(*) AS c, AVG(ABS(CAST(a.stars * 2 + a.half AS SIGNED) - CAST(b.stars * 2 + b.half AS SIGNED))) / 2 AS d FROM ratings a
+           JOIN ratings b ON b.user_id=? AND b.film_id=a.film_id WHERE a.user_id=?', [$userId, $id])[0]);
         $u = $users[$userId] ?? ['user_id' => $userId, 'name' => null, 'rating_count' => 0]; ?>
         <tr><td><?= user_link($u) ?> <small>(<a href="<?= h(url(['view' => 'recommend', 'id' => $userId])) ?>">doporučení</a>)</small></td>
           <td class="num"><?= n($u['rating_count']) ?></td><td class="num"><?= number_format($cosine, 2, ',', '') ?></td>

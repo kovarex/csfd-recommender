@@ -65,17 +65,21 @@ function db(): mysqli
 
 function query(string $sql, array $params = []): array
 {
+  $started = microtime(true);
   $statement = db()->prepare($sql);
   if ($params)
     $statement->bind_param(str_repeat('s', count($params)), ...array_map('strval', $params));
   $statement->execute();
   $result = $statement->get_result();
-  return $result ? $result->fetch_all(MYSQLI_ASSOC) : [];
+  $rows = $result ? $result->fetch_all(MYSQLI_ASSOC) : [];
+  $GLOBALS['query_seconds'] = ($GLOBALS['query_seconds'] ?? 0) + microtime(true) - $started;
+  return $rows;
 }
 
 /** [ID => true] from the query's first column, row by row: fetch_all takes about 400 B for each of 100 000s of rows. */
 function id_set(string $sql, array $params = []): array
 {
+  $started = microtime(true);
   $statement = db()->prepare($sql);
   if ($params)
     $statement->bind_param(str_repeat('s', count($params)), ...array_map('strval', $params));
@@ -85,6 +89,7 @@ function id_set(string $sql, array $params = []): array
   while ($statement->fetch())
     $ids[(int)$id] = true;
   $statement->close();
+  $GLOBALS['query_seconds'] = ($GLOBALS['query_seconds'] ?? 0) + microtime(true) - $started;
   return $ids;
 }
 
@@ -255,5 +260,6 @@ function header_html(string $title): void
 
 function footer_html(): void
 {
-  echo "</main>\n</body>\n</html>\n";
+  printf("</main>\n<!-- %.3f s, database %.3f s -->\n</body>\n</html>\n",
+         microtime(true) - $_SERVER['REQUEST_TIME_FLOAT'], $GLOBALS['query_seconds'] ?? 0);
 }

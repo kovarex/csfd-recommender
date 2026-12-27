@@ -55,6 +55,7 @@ limit() {
   [ "$STATUS" -gt 128 ] && died "$4" $((STATUS - 128)) $(( $(date +%s) - STEP_START ))
   return 0
 }
+limit 90 python3 -m csfd.warm_pages priority-users.txt >> "$LOG" 2>&1
 limit 150 python3 -m csfd.crawl prioritize priority-users.txt --rescrape-hours 24 --fans-max-age-hours 24 >> "$LOG" 2>&1
 limit 420 python3 -m csfd.crawl film-stats --max-age-hours 4 --retry-hours 1 --seconds 80 >> "$LOG" 2>&1
 limit 180 python3 -m csfd.crawl genres --max-age-hours 168 >> "$LOG" 2>&1
