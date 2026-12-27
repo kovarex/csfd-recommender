@@ -1,0 +1,18 @@
+{
+  "addons": {
+    "odhady@csfd-recommender.com": {
+      "updates": [
+        {
+          "version": "2.4",
+          "update_link": "https://csfd-recommender.com/odhady.xpi",
+          "update_hash": "sha256:91acfa2be18adb66d2286d0e4149f614df1835d03fee9c21d4ec3f894a7222d5",
+          "applications": {
+            "gecko": {
+              "strict_min_version": "142.0"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
