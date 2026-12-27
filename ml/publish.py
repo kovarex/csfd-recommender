@@ -12,8 +12,9 @@ floats.
 Format: one line of JSON (the header, ending with a newline), then little-endian arrays in this order:
 film_ids uint32[films], film_bias float32[films], film_counts uint32[films], film_average float32[films] (the
 prediction for an average viewer), film_flags uint8[films] (1 = may be recommended, i.e. not a season, episode or
-music video), film_vectors {float32 scale, int8[factors]}[films], user_ids uint32[users], user_counts uint32[users],
-user_vectors {float32 scale, int8[factors]}[users].
+music video), part_film_bias float32[films][parts] (only with more parts, see ml.train --parts),
+film_vectors {float32 scale, int8[factors]}[films], user_ids uint32[users], user_counts uint32[users],
+user_vectors {float32 scale, int8[user_factors]}[users] (only the first part's, enough to find similar users).
 """
 
 import argparse
@@ -44,9 +45,12 @@ def publish(model, films, user_counts, out, min_film_ratings, min_user_ratings, 
     flags = ~np.isin(kinds, DEFAULT_EXCLUDED_KINDS.split(","))
     counts = user_counts.reindex(model["user_ids"]).fillna(0).to_numpy()
     keep_users = counts >= min_user_ratings
+    parts, factors = int(model.get("parts", 1)), int(model["film_vectors"].shape[1])
     header = {
-        "version": 2,
-        "factors": int(model["film_vectors"].shape[1]),
+        "version": 3 if parts > 1 else 2,
+        "factors": factors,
+        "parts": parts,
+        "user_factors": factors // parts,
         "films": int(keep.sum()),
         "users": int(keep_users.sum()),
         "mean": float(model["mean"]),
@@ -67,10 +71,11 @@ def publish(model, films, user_counts, out, min_film_ratings, min_user_ratings, 
                 (model["film_counts"][keep], "<u4"),
                 (average[keep], "<f4"),
                 (flags[keep], "u1"),
+                *([(model["part_film_bias"][keep], "<f4")] if parts > 1 else []),
                 (compact(model["film_vectors"][keep]), None),
                 (model["user_ids"][keep_users], "<u4"),
                 (counts[keep_users], "<u4"),
-                (compact(model["user_vectors"][keep_users]), None)):
+                (compact(model["user_vectors"][keep_users, :factors // parts]), None)):
             f.write(np.ascontiguousarray(array, dtype=dtype).tobytes())
     os.replace(out + ".tmp", out)
     return header

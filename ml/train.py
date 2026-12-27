@@ -65,14 +65,18 @@ def solve_rows(starts, columns, stars, vectors, biases, mean, reg, reg_power, bi
 
 
 @numba.njit(parallel=True)
-def squared_error(users, films, stars, user_vectors, user_bias, film_vectors, film_bias, mean):
-    total = 0.0
-    for i in numba.prange(len(stars)):
+def predictions(users, films, user_vectors, user_bias, film_vectors, film_bias, mean):
+    out = np.empty(len(users), np.float32)
+    for i in numba.prange(len(users)):
         prediction = mean + user_bias[users[i]] + film_bias[films[i]]
         for j in range(user_vectors.shape[1]):
             prediction += user_vectors[users[i], j] * film_vectors[films[i], j]
-        total += (min(5.0, max(0.0, prediction)) - stars[i]) ** 2
-    return total
+        out[i] = prediction
+    return out
+
+
+def rmse(predicted, stars):
+    return math.sqrt(((np.clip(predicted, 0, 5) - stars) ** 2).mean()) if len(stars) else 0.0
 
 
 def grouped(rows, columns, stars, count):
@@ -120,7 +124,11 @@ def main():
     parser.add_argument("--data", default=os.path.expanduser("~/csfd-data"), help="directory with the CSV export")
     parser.add_argument("--out", default="model.npz")
     parser.add_argument("--factors", type=int, default=128, help="length of the taste vectors")
+    parser.add_argument("--parts", type=int, default=1,
+                        help="trains so many models from different random starts and averages their predictions: "
+                             "slower, but a single model's guess of one film is off by a few percent by chance")
     parser.add_argument("--iterations", type=int, default=12, help="at most; stops when the error stops improving")
+    parser.add_argument("--min-gain", type=float, default=2e-4, help="smallest improvement of the error to go on")
     parser.add_argument("--reg", type=float, default=0.6, help="regularisation of the vectors")
     parser.add_argument("--reg-power", type=float, default=0.6,
                         help="it grows with the number of ratings to this power (0 = same for everyone, 1 = "
@@ -167,26 +175,39 @@ def main():
     by_film = grouped(films, users, stars, len(film_ids))
     del users, films, stars, held_out
 
-    user_vectors, user_bias = np.zeros((len(user_ids), args.factors), np.float32), np.zeros(len(user_ids), np.float32)
-    film_vectors = rng.normal(0, 0.1, (len(film_ids), args.factors)).astype(np.float32)
     counts = np.diff(by_film[0])
-    film_bias = np.zeros(len(film_ids), np.float32)
+    start_bias = np.zeros(len(film_ids), np.float32)
     rated = counts > 0
-    film_bias[rated] = ((np.add.reduceat(by_film[2], by_film[0][:-1][rated]) - mean * counts[rated])
-                        / (counts[rated] + 5))
+    start_bias[rated] = ((np.add.reduceat(by_film[2], by_film[0][:-1][rated]) - mean * counts[rated])
+                         / (counts[rated] + 5))
     regularisation = np.float32(args.reg), args.reg_power, np.float32(args.bias_reg)
-    best, best_state = float("inf"), None
-    for iteration in range(1, args.iterations + 1):
-        solve_rows(*by_user, film_vectors, film_bias, mean, *regularisation, user_vectors, user_bias)
-        solve_rows(*by_film, user_vectors, user_bias, mean, *regularisation, film_vectors, film_bias)
-        error = math.sqrt(squared_error(*test, user_vectors, user_bias, film_vectors, film_bias, mean)
-                          / max(1, len(test[2])))
-        print(f"Iteration {iteration}: validation RMSE {error:.4f} ({time.time() - started:.0f} s)", flush=True)
-        if error > best - 2e-4:
-            break
-        best = error
-        best_state = [a.copy() for a in (user_vectors, user_bias, film_vectors, film_bias)]
-    user_vectors, user_bias, film_vectors, film_bias = best_state
+    parts, predicted = [], np.zeros(len(test[2]), np.float32)
+    for part in range(1, args.parts + 1):
+        user_vectors = np.zeros((len(user_ids), args.factors), np.float32)
+        user_bias = np.zeros(len(user_ids), np.float32)
+        film_vectors = rng.normal(0, 0.1, (len(film_ids), args.factors)).astype(np.float32)
+        film_bias = start_bias.copy()
+        best, best_state = float("inf"), None
+        for iteration in range(1, args.iterations + 1):
+            solve_rows(*by_user, film_vectors, film_bias, mean, *regularisation, user_vectors, user_bias)
+            solve_rows(*by_film, user_vectors, user_bias, mean, *regularisation, film_vectors, film_bias)
+            guesses = predictions(*test[:2], user_vectors, user_bias, film_vectors, film_bias, mean)
+            error = rmse(guesses, test[2])
+            print(f"Iteration {iteration}: validation RMSE {error:.4f} ({time.time() - started:.0f} s)", flush=True)
+            if error > best - args.min_gain:
+                break
+            best = error
+            best_state = [a.copy() for a in (user_vectors, user_bias, film_vectors, film_bias, guesses)]
+        parts.append(best_state[:4])
+        predicted += best_state[4]
+        best = rmse(predicted / part, test[2])
+        if args.parts > 1:
+            print(f"Average of {part} part(s): validation RMSE {best:.4f}", flush=True)
+    # Divided by the number of parts, the product of the joined vectors is the average prediction (see fold_in).
+    user_vectors = np.hstack([p[0] for p in parts]) / len(parts)
+    film_vectors = np.hstack([p[2] for p in parts])
+    user_bias = np.mean([p[1] for p in parts], axis=0)
+    part_film_bias = np.stack([p[3] for p in parts], axis=1)
 
     np.savez_compressed(
         args.out,
@@ -200,7 +221,9 @@ def main():
         user_bias=user_bias,
         film_ids=film_ids,
         film_vectors=film_vectors,
-        film_bias=film_bias,
+        film_bias=part_film_bias.mean(1),
+        parts=len(parts),
+        part_film_bias=part_film_bias,
         film_counts=film_counts.astype(np.int32),
         validation_rmse=np.float32(best),
     )

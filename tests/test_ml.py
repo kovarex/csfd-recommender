@@ -62,14 +62,23 @@ class TrainTest(unittest.TestCase):
 @unittest.skipIf(np is None or not shutil.which("php"), "numpy/pandas or php not installed")
 class WebModelTest(unittest.TestCase):
     def test_web_computes_the_same_taste_as_python(self):
+        for parts in (1, 3):
+            with self.subTest(parts=parts):
+                self.compare(parts)
+
+    def compare(self, parts):
         rng = np.random.default_rng(1)
-        films, users, k = 300, 5000, 8  # More users than one block of score_users.
+        films, users, k = 300, 5000, 6  # More users than one block of score_users.
         model = {"film_ids": np.arange(1, films + 1), "film_vectors": rng.normal(size=(films, k)).astype(np.float32),
                  "film_bias": rng.normal(size=films).astype(np.float32), "film_counts": np.full(films, 100, np.int32),
                  "user_ids": np.arange(1, users + 1), "user_vectors": rng.normal(size=(users, k)).astype(np.float32),
                  "user_bias": np.zeros(users, np.float32), "mean": np.float32(3), "reg": np.float32(0.6),
                  "fold_in_reg": np.float32(0.3), "reg_power": np.float32(0.6), "bias_reg": np.float32(0.001),
                  "validation_rmse": np.float32(0.8)}
+        if parts > 1:
+            model["parts"] = parts
+            model["part_film_bias"] = rng.normal(size=(films, parts)).astype(np.float32)
+            model["film_bias"] = model["part_film_bias"].mean(1)
         kinds = pd.DataFrame({"kind": "film"}, index=pd.Index(model["film_ids"], name="film_id"))
         positions = rng.choice(films, 120, replace=False)
         stars = rng.integers(0, 6, 120).astype(np.float32)
@@ -88,10 +97,11 @@ class WebModelTest(unittest.TestCase):
         # The file has the vectors in int8, so the web is a little less precise.
         np.testing.assert_allclose(result["vector"], vector, atol=5e-3)
         self.assertAlmostEqual(result["bias"], float(bias), delta=5e-3)
-        cosines = model["user_vectors"] @ vector / np.linalg.norm(model["user_vectors"], axis=1) / np.linalg.norm(vector)
+        first = k // parts
+        cosines = cosine(model["user_vectors"][:, :first], vector[:first])
         self.assertEqual({int(user) for user in result["users"]}, set(range(1, users + 1)) - {7})
-        for user, cosine in result["users"].items():
-            self.assertAlmostEqual(cosine, cosines[int(user) - 1], delta=1e-2)
+        for user, similarity in result["users"].items():
+            self.assertAlmostEqual(similarity, cosines[int(user) - 1], delta=1e-2)
 
 
 if __name__ == "__main__":

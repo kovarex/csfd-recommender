@@ -96,7 +96,8 @@ take about 10 minutes on 4 cores and 10 GB of memory). It holds out 5 % of the r
 in stars) after every iteration, next to the baseline of predicting the mean for everyone; it stops when the error stops
 improving. `ml.recommend` computes the user's taste vector from their ratings against the film vectors (the same
 calculation the web page will do), so it works for any user in the export. Options: `--factors`, `--reg`, `--reg-power`,
-`--iterations` (train); `--min-ratings`,
+`--iterations`, `--parts` (train; `--parts 3` averages three models trained from different random starts, which guesses
+single films noticeably better and is what the web uses); `--min-ratings`,
 `--exclude-kinds`, `--top`, `--sort best|above|below|match|opposite` (recommend; above/below sort by how much the
 prediction for you differs from the prediction for an average viewer, match/opposite by the angle between your taste
 vector and the film's, which ignores how good the film is). `python3 -m ml.twins --user 63015` lists the users with the

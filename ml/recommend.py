@@ -20,10 +20,19 @@ DEFAULT_EXCLUDED_KINDS = "série,epizoda,hudební videoklip"
 
 
 def fold_in(model, film_positions, stars):
-    """Least-squares taste vector and bias of a user from their ratings of the given films (indexes into the model)."""
-    q = model["film_vectors"][film_positions]
+    """Least-squares taste vector and bias of a user from their ratings of the given films (indexes into the model).
+    A model of several parts (ml.train --parts) gets the vector of every part, one after another, divided by the number
+    of parts, so that its product with the film's vectors is the average of the parts' predictions."""
+    parts = int(model.get("parts", 1))
+    film_bias = model["part_film_bias"] if parts > 1 else model["film_bias"][:, None]
+    vectors = np.split(model["film_vectors"][film_positions], parts, axis=1)
+    solutions = [fold_in_part(model, vectors[part], film_bias[film_positions, part], stars) for part in range(parts)]
+    return np.concatenate([vector for vector, _ in solutions]) / parts, np.mean([bias for _, bias in solutions])
+
+
+def fold_in_part(model, q, film_bias, stars):
     a = np.hstack([q, np.ones((len(q), 1), np.float32)])
-    target = stars - model["mean"] - model["film_bias"][film_positions]
+    target = stars - model["mean"] - film_bias
     # Like in training (ml.train.solve_rows), but weaker: measured on users left out of the training, half of the
     # training value guesses their hidden ratings best. Models from before December 2026 have no reg_power.
     reg = float(model["fold_in_reg"] if "fold_in_reg" in model else model["reg"])
