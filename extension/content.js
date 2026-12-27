@@ -4,6 +4,7 @@
   const TITLES = 'a.film-title-name[href*="/film/"]';
   const PERCENTAGES = '.film-rating-average';
   const MARK = 'csfdOdhad';
+  const FRESH = 3600 * 1000;  // Older remembered answers are shown, but asked for again.
   const percent = stars => Math.round(stars * 20) + ' %';
   const formatRated = stars => stars === 0 ? 'odpad' : String(stars).replace('.', ',') + ' ★';
 
@@ -72,23 +73,56 @@
     collect(TITLES, link => filmId(new URL(link.href).pathname), (link, film, user) =>
     {
       const info = link.nextElementSibling;
-      (info?.classList.contains('film-title-info') ? info : link).after(badge(film, user));
+      const element = badge(film, user);
+      (info?.classList.contains('film-title-info') ? info : link).after(element);
+      return element;
     });
-    collect(PERCENTAGES, () => filmId(location.pathname), (average, film, user) => average.after(box(film, user)));
+    collect(PERCENTAGES, () => filmId(location.pathname), (average, film, user) =>
+    {
+      const element = box(film, user);
+      average.after(element);
+      return element;
+    });
     if (!targets.length)
       return;
     const { user } = await chrome.storage.sync.get('user');
     if (!user)
       return;
-    const films = [...new Set(targets.map(t => t.film))].join();
-    const { result, error } = await chrome.runtime.sendMessage({ user: user.id, films });
+    const films = [...new Set(targets.map(t => t.film))];
+    const show = (answers, name) =>
+    {
+      if (asked !== version)  // The user was changed meanwhile.
+        return;
+      for (const target of targets)
+      {
+        const answer = answers[target.film];
+        if (!answer || (target.shown && target.shown.predicted === answer.predicted && target.shown.rated === answer.rated))
+          continue;
+        target.element?.remove();
+        target.shown = answer;
+        if (answer.predicted !== null || answer.rated !== null)
+          target.element = target.place(answer, { name });
+      }
+    };
+    // The answers remembered from earlier pages at once, then what the web says about the new and the old ones.
+    const key = film => `${user.id}:${film}`;
+    const stored = await chrome.storage.local.get(films.map(key));
+    const remembered = {};
+    for (const film of films)
+      if (stored[key(film)])
+        remembered[film] = stored[key(film)];
+    show(remembered, user.name);
+    const wanted = films.filter(film => !remembered[film] || Date.now() - remembered[film].at > FRESH);
+    if (!wanted.length)
+      return;
+    const { result, error } = await chrome.runtime.sendMessage({ user: user.id, films: wanted.join() });
     if (error)
       throw new Error(error);
-    if (asked !== version)  // The user was changed meanwhile.
-      return;
-    for (const { film, place } of targets)
-      if (film in result.films || film in result.rated)
-        place({ predicted: result.films[film] ?? null, rated: result.rated[film] ?? null }, result.user);
+    const answers = {};
+    for (const film of wanted)
+      answers[film] = { predicted: result.films[film] ?? null, rated: result.rated[film] ?? null, at: Date.now() };
+    show(answers, result.user.name);
+    await chrome.storage.local.set(Object.fromEntries(wanted.map(film => [key(film), answers[film]])));
   }
 
   const run = () => update().catch(error => console.debug('ČSFD odhad:', error));
@@ -104,9 +138,10 @@
 
   // ČSFD loads parts of pages later (tabs, paging, the home page's boxes).
   let scheduled = false;
-  new MutationObserver(() =>
+  const added = node => node.nodeType === Node.ELEMENT_NODE && !/^csfd-odhad/.test(node.className);
+  new MutationObserver(changes =>
   {
-    if (scheduled)
+    if (scheduled || !changes.some(change => [...change.addedNodes].some(added)))
       return;
     scheduled = true;
     setTimeout(() => { scheduled = false; run(); }, 200);

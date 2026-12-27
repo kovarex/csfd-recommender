@@ -565,7 +565,7 @@ function extension_page(): void
     <li>Na dotaz Firefoxu povol přístup ke stránkám ČSFD.</li>
   </ol>
   <p>Potřebuješ mít na ČSFD ohodnocených aspoň deset známějších filmů a Firefox 142 nebo novější. Nové verze se instalují samy.</p>
-  <p class="note">Rozšíření si pamatuje jen zadaného uživatele. Pro každou stránku ČSFD pošle tomuto webu jeho ID a ID filmů,
+  <p class="note">Rozšíření si pamatuje zadaného uživatele a odhady filmů, které už ukázalo. Pro každou stránku ČSFD pošle tomuto webu jeho ID a ID filmů,
     které na ní jsou, a dostane zpátky odhady. <a href="https://github.com/kovarex/csfd-recommender/tree/master/extension">Zdrojový kód</a></p>
   <?php
 }

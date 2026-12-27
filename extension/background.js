@@ -29,3 +29,11 @@ chrome.runtime.onInstalled.addListener(({ reason }) =>
   if (reason === 'install')
     chrome.tabs.create({ url: chrome.runtime.getURL('popup.html') });
 });
+
+// The remembered answers (content.js stores them) of films not seen for a month are forgotten.
+chrome.runtime.onStartup.addListener(async () =>
+{
+  const old = Object.entries(await chrome.storage.local.get(null))
+    .filter(([, answer]) => Date.now() - answer.at > 30 * 24 * 3600 * 1000).map(([key]) => key);
+  await chrome.storage.local.remove(old);
+});

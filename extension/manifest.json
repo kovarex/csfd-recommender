@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Můj odhad pro ČSFD",
-  "version": "2.3",
+  "version": "2.4",
   "description": "U filmů na ČSFD ukazuje, na kolik procent by se ti nejspíš líbily, podle tvých dosavadních hodnocení.",
   "permissions": ["storage"],
   "host_permissions": ["https://www.csfd.cz/*", "https://www.csfd.sk/*"],
@@ -14,7 +14,7 @@
       "matches": ["https://www.csfd.cz/*", "https://www.csfd.sk/*"],
       "js": ["content.js"],
       "css": ["content.css"],
-      "run_at": "document_idle"
+      "run_at": "document_end"
     }
   ],
   "action": { "default_popup": "popup.html", "default_title": "Můj odhad pro ČSFD" },
