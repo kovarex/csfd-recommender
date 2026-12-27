@@ -1,7 +1,7 @@
 <?php
 // The trained model (written by ml/publish.py, uploaded by update-model.sh) and the same maths as ml/recommend.py:
 // a user's taste vector is computed from their ratings against the film vectors, then every film is scored.
-// Vectors stay in the file's binary string and are unpacked one row at a time, which keeps PHP's memory low.
+// Vectors stay in the file's binary string (see ml/publish.py; version 1 of the file had floats) and are unpacked one row at a time, which keeps PHP's memory low.
 
 function model_path(): string
 {
@@ -20,7 +20,7 @@ function load_model(string $path, array $filmIds): ?array
   $model = json_decode(fgets($file), true);
   $start = ftell($file);
   $films = $model['films'];
-  $rowBytes = 4 * $model['factors'];
+  $rowBytes = vector_bytes($model);
   $index = array_flip(unpack('V*', stream_get_contents($file, 4 * $films)));  // film ID => row, counted from 1
   $rows = [];
   foreach ($filmIds as $filmId)
@@ -49,11 +49,19 @@ function load_model(string $path, array $filmIds): ?array
   return $model;
 }
 
-/** Row $i of a vector block as a 0-based array of floats. */
+function vector_bytes(array $model): int
+{
+  return $model['version'] >= 2 ? 4 + $model['factors'] : 4 * $model['factors'];
+}
+
+/** Row $i of a block of vectors as [its scale, its numbers counted from 1]; the vector is their product. */
 function vector_row(array $model, string $block, int $i): array
 {
   $k = $model['factors'];
-  return array_values(unpack("g$k", $model[$block], 4 * $k * $i));
+  $offset = vector_bytes($model) * $i;
+  return $model['version'] >= 2
+    ? [unpack('g', $block, $offset)[1], unpack("c$k", $block, $offset + 4)]
+    : [1.0, unpack("g$k", $block, $offset)];
 }
 
 /** Least-squares taste vector and bias from [film ID => stars]; null when none of the films is in the model. */
@@ -70,7 +78,10 @@ function fold_in(array $model, array $ratings): ?array
     if ($i === null)
       continue;
     $n++;
-    $q = vector_row($model, 'film_vectors', $i);
+    [$scale, $numbers] = vector_row($model, $model['film_vectors'], $i);
+    $q = [];
+    foreach ($numbers as $number)
+      $q[] = $number * $scale;
     $q[] = 1.0;
     $target = $stars - $model['mean'] - $model['film_bias'][$i];
     for ($r = 0; $r < $size; $r++)
@@ -85,9 +96,11 @@ function fold_in(array $model, array $ratings): ?array
   if ($n === 0)
     return null;
   // The fold-in regularisation (see fold_in in ml/recommend.py; ml.publish writes it as "reg").
+  $weight = $n ** ($model['reg_power'] ?? 1);
+  $biasReg = ($model['bias_reg'] ?? 1e-3) * $weight + ($model['bias_prior'] ?? 0);
   for ($r = 0; $r < $size; $r++)
   {
-    $a[$r * $size + $r] += ($r < $k ? $model['reg'] : 1e-3) * $n;
+    $a[$r * $size + $r] += $r < $k ? $model['reg'] * $weight : $biasReg;
     for ($c = 0; $c < $r; $c++)
       $a[$c * $size + $r] = $a[$r * $size + $c];
   }
@@ -150,7 +163,7 @@ function score_films(array $model, array $taste): Generator
   $count = count($model['film_ids']);
   for ($i = 0; $i < $count; $i++)
   {
-    $v = unpack("g$k", $model['film_vectors'], 4 * $k * $i);
+    [$scale, $v] = vector_row($model, $model['film_vectors'], $i);
     $dot = 0.0;
     $length = 0.0;
     for ($j = 0; $j < $k; $j++)
@@ -159,7 +172,7 @@ function score_films(array $model, array $taste): Generator
       $dot += $x * $u[$j];
       $length += $x * $x;
     }
-    yield $i => [$base + $model['film_bias'][$i] + $dot, $dot / (sqrt($length) * $norm ?: 1e-9)];
+    yield $i => [$base + $model['film_bias'][$i] + $dot * $scale, $dot / (sqrt($length) * $norm ?: 1e-9)];
   }
 }
 
@@ -172,7 +185,7 @@ function score_users(string $path, array $taste, int $exceptId): array
   $k = $model['factors'];
   $norm = sqrt(array_sum(array_map(fn($x) => $x * $x, $u))) ?: 1e-9;
   $scores = [];
-  fseek($file, $model['films'] * (17 + 4 * $k), SEEK_CUR);  // The films: 17 bytes and a vector each.
+  fseek($file, $model['films'] * (17 + vector_bytes($model)), SEEK_CUR);  // The films: 17 bytes and a vector each.
   $ids = $model['users'] ? unpack('V*', stream_get_contents($file, 4 * $model['users'])) : [];
   fseek($file, 4 * $model['users'], SEEK_CUR);  // The users' numbers of ratings.
   $block = 4096;
@@ -180,10 +193,10 @@ function score_users(string $path, array $taste, int $exceptId): array
   {
     $i = ($n - 1) % $block;
     if ($i === 0)
-      $vectors = stream_get_contents($file, 4 * $k * min($block, $model['users'] - $n + 1));
+      $vectors = stream_get_contents($file, vector_bytes($model) * min($block, $model['users'] - $n + 1));
     if ($userId === $exceptId)
       continue;
-    $v = unpack("g$k", $vectors, 4 * $k * $i);
+    $v = vector_row($model, $vectors, $i)[1];  // The scale doesn't change the cosine.
     $dot = 0.0;
     $length = 0.0;
     for ($j = 0; $j < $k; $j++)

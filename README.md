@@ -78,8 +78,7 @@ The steps by hand:
    cd /home/private/csfd-recommender && python3 -m csfd.crawl export
    ```
 2. On the PC (WSL), once: `git clone https://github.com/kovarex/csfd-recommender.git && cd csfd-recommender &&
-   python3 -m venv .venv && . .venv/bin/activate && pip install -r ml/requirements.txt` (for the GPU install torch
-   from the CUDA index first, see `ml/requirements.txt`). Then download the export:
+   python3 -m venv .venv && . .venv/bin/activate && pip install -r ml/requirements.txt`. Then download the export:
    `scp 'kovarex_csfd-recommender@ssh.nyc1.nearlyfreespeech.net:/home/private/exports/*.gz' ~/csfd-data/`.
 3. Train and look at the recommendations:
    ```
@@ -92,10 +91,12 @@ Genres aren't on the ratings pages, so they come from Wikidata, which links ~330
 scifi, fantasy, horor, thriller, krimi, akcni, komedie, drama, …, antologie, see `csfd/genres.py`), the export includes them,
 and `ml.recommend … --genre scifi` (or `scifi,fantasy`) filters by them. The web film list filters by genre too.
 
-`ml.train` holds out 5 % of the ratings and prints the error on them (RMSE in stars) after every epoch, next to the
-baseline of predicting the mean for everyone; it stops when the error stops improving. `ml.recommend` computes the
-user's taste vector from their ratings against the film vectors (the same calculation the web page will do), so it
-works for any user in the export. Options: `--factors`, `--reg`, `--lr`, `--epochs` (train); `--min-ratings`,
+`ml.train` computes the vectors by alternating least squares on the processor (140 M ratings with 128 numbers per vector
+take about 10 minutes on 4 cores and 10 GB of memory). It holds out 5 % of the ratings and prints the error on them (RMSE
+in stars) after every iteration, next to the baseline of predicting the mean for everyone; it stops when the error stops
+improving. `ml.recommend` computes the user's taste vector from their ratings against the film vectors (the same
+calculation the web page will do), so it works for any user in the export. Options: `--factors`, `--reg`, `--reg-power`,
+`--iterations` (train); `--min-ratings`,
 `--exclude-kinds`, `--top`, `--sort best|above|below|match|opposite` (recommend; above/below sort by how much the
 prediction for you differs from the prediction for an average viewer, match/opposite by the angle between your taste
 vector and the film's, which ignores how good the film is). `python3 -m ml.twins --user 63015` lists the users with the

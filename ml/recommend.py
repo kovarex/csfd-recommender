@@ -24,12 +24,13 @@ def fold_in(model, film_positions, stars):
     q = model["film_vectors"][film_positions]
     a = np.hstack([q, np.ones((len(q), 1), np.float32)])
     target = stars - model["mean"] - model["film_bias"][film_positions]
-    # Like in training, where every rating adds reg · |vector|² to the loss, but weaker (fold_in_reg): measured with
-    # ml.evaluate on 27 Nov 2026, a fifth to a third of the training value guesses everyone's hidden ratings better.
+    # Like in training (ml.train.solve_rows), but weaker: measured on users left out of the training, half of the
+    # training value guesses their hidden ratings best. Models from before December 2026 have no reg_power.
     reg = float(model["fold_in_reg"] if "fold_in_reg" in model else model["reg"])
-    regularisation = reg * len(stars) * np.eye(a.shape[1], dtype=np.float32)
-    regularisation[-1, -1] = 1e-3 * len(stars)
-    solution = np.linalg.solve(a.T @ a + regularisation, a.T @ target)
+    size = len(stars) ** float(model.get("reg_power", 1))
+    regularisation = reg * size * np.eye(a.shape[1])
+    regularisation[-1, -1] = float(model.get("bias_reg", 1e-3)) * size + (0.5 if "reg_power" in model else 0)
+    solution = np.linalg.solve(a.T.astype(np.float64) @ a + regularisation, a.T @ target)
     return solution[:-1], solution[-1]
 
 

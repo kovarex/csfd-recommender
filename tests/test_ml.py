@@ -10,6 +10,7 @@ try:
     import pandas as pd
     from ml.publish import publish
     from ml.recommend import cosine, fold_in
+    from ml.train import grouped, solve_rows
 except ImportError:  # The ML dependencies are only installed on the training PC.
     np = None
 
@@ -32,6 +33,32 @@ class FoldInTest(unittest.TestCase):
         np.testing.assert_allclose(cosine(vectors, np.array([5, 0], np.float32)), [1, 0, -1])
 
 
+@unittest.skipIf(np is None, "numpy/pandas not installed")
+class TrainTest(unittest.TestCase):
+    def test_alternating_solution_guesses_hidden_ratings(self):
+        rng = np.random.default_rng(2)
+        users, films, k = 400, 200, 3
+        truth = (3 + rng.normal(0, 0.3, (users, 1)) + rng.normal(0, 0.3, films)
+                 + rng.normal(0, 0.7, (users, k)) @ rng.normal(0, 0.7, (films, k)).T).astype(np.float32)
+        known = rng.random((users, films)) < 0.3
+        u, f = (a.astype(np.int32) for a in np.nonzero(known))
+        by_user, by_film = grouped(u, f, truth[known], users), grouped(f, u, truth[known], films)
+        p, q = np.zeros((users, k), np.float32), rng.normal(0, 0.1, (films, k)).astype(np.float32)
+        user_bias, film_bias = np.zeros(users, np.float32), np.zeros(films, np.float32)
+        settings = np.float32(3), np.float32(0.05), 0.6, np.float32(0.001)
+        for _ in range(10):
+            solve_rows(*by_user, q, film_bias, *settings, p, user_bias)
+            solve_rows(*by_film, p, user_bias, *settings, q, film_bias)
+        error = (3 + user_bias[:, None] + film_bias + p @ q.T - truth)[~known]
+        self.assertLess(np.sqrt((error ** 2).mean()), 0.15)
+        # The same computation as when a user's taste is computed later.
+        model = {"film_vectors": q, "film_bias": film_bias, "mean": 3, "reg": 0.05, "reg_power": 0.6, "bias_reg": 0.001}
+        solve_rows(*by_user, q, film_bias, *settings, p, user_bias)
+        vector, bias = fold_in(model, by_user[1][:by_user[0][1]], by_user[2][:by_user[0][1]])
+        np.testing.assert_allclose(vector, p[0], atol=1e-3)
+        self.assertAlmostEqual(float(bias), float(user_bias[0]), places=3)
+
+
 @unittest.skipIf(np is None or not shutil.which("php"), "numpy/pandas or php not installed")
 class WebModelTest(unittest.TestCase):
     def test_web_computes_the_same_taste_as_python(self):
@@ -40,7 +67,8 @@ class WebModelTest(unittest.TestCase):
         model = {"film_ids": np.arange(1, films + 1), "film_vectors": rng.normal(size=(films, k)).astype(np.float32),
                  "film_bias": rng.normal(size=films).astype(np.float32), "film_counts": np.full(films, 100, np.int32),
                  "user_ids": np.arange(1, users + 1), "user_vectors": rng.normal(size=(users, k)).astype(np.float32),
-                 "user_bias": np.zeros(users, np.float32), "mean": np.float32(3), "reg": np.float32(0.05),
+                 "user_bias": np.zeros(users, np.float32), "mean": np.float32(3), "reg": np.float32(0.6),
+                 "fold_in_reg": np.float32(0.3), "reg_power": np.float32(0.6), "bias_reg": np.float32(0.001),
                  "validation_rmse": np.float32(0.8)}
         kinds = pd.DataFrame({"kind": "film"}, index=pd.Index(model["film_ids"], name="film_id"))
         positions = rng.choice(films, 120, replace=False)
@@ -57,12 +85,13 @@ class WebModelTest(unittest.TestCase):
             ratings = [[int(model["film_ids"][p]), int(s)] for p, s in zip(positions, stars)]
             result = json.loads(subprocess.run(["php", "-r", script], input=json.dumps(ratings), text=True,
                                                capture_output=True, check=True).stdout)
-        np.testing.assert_allclose(result["vector"], vector, atol=1e-4)
-        self.assertAlmostEqual(result["bias"], float(bias), places=4)
+        # The file has the vectors in int8, so the web is a little less precise.
+        np.testing.assert_allclose(result["vector"], vector, atol=5e-3)
+        self.assertAlmostEqual(result["bias"], float(bias), delta=5e-3)
         cosines = model["user_vectors"] @ vector / np.linalg.norm(model["user_vectors"], axis=1) / np.linalg.norm(vector)
         self.assertEqual({int(user) for user in result["users"]}, set(range(1, users + 1)) - {7})
         for user, cosine in result["users"].items():
-            self.assertAlmostEqual(cosine, cosines[int(user) - 1], places=4)
+            self.assertAlmostEqual(cosine, cosines[int(user) - 1], delta=1e-2)
 
 
 if __name__ == "__main__":

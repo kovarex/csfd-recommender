@@ -24,11 +24,11 @@ from .evaluate import evaluate_users, metrics, random_users
 # name = extra arguments of ml.train
 DEFAULT_CONFIGS = [
     ("základ", ""),
-    ("vektory 32", "--factors 32"),
-    ("vektory 128", "--factors 128"),
-    ("regularizace 0.02", "--reg 0.02"),
-    ("regularizace 0.1", "--reg 0.1"),
-    ("učení 0.002", "--lr 0.002 --patience 4"),
+    ("vektory 64", "--factors 64"),
+    ("vektory 256", "--factors 256"),
+    ("regularizace 0.4", "--reg 0.4"),
+    ("regularizace 0.9", "--reg 0.9"),
+    ("mocnina 0.8", "--reg 0.2 --reg-power 0.8"),
     ("jen uživatelé a filmy s 20+", "--min-user-ratings 20 --min-film-ratings 20"),
 ]
 
@@ -85,7 +85,7 @@ def main():
         with open(log_path) as log:
             text = log.read()
         validation = re.search(r"Best validation RMSE ([0-9.]+)", text)
-        epochs = re.findall(r"Epoch (\d+):", text)
+        iterations = re.findall(r"Iteration (\d+):", text)
         took = re.search(r"Training took (\d+) s", text)
         model = dict(np.load(out))
         evaluation_rng = np.random.default_rng(args.seed)
@@ -93,14 +93,14 @@ def main():
         random_part = [r for r in results if r[0] not in listed]
         everyone = metrics(np.concatenate([r[2] for r in random_part]),
                            np.concatenate([r[3]["model"] for r in random_part]))
-        row = [name, extra or "výchozí", validation.group(1) if validation else "?", epochs[-1] if epochs else "?",
+        row = [name, extra or "výchozí", validation.group(1) if validation else "?", iterations[-1] if iterations else "?",
                f"{int(took.group(1)) // 60} min" if took else "?", *(f"{v:.3f}" for v in everyone[:3]),
                f"{everyone[3]:.2f}"]
         for user_id in listed:
             mine = [r for r in results if r[0] == user_id]
             row += [f"{v:.3f}" for v in metrics(mine[0][2], mine[0][3]["model"])[::2]] if mine else ["–", "–"]
         rows.append(row)
-        header = (["nastavení", "argumenty", "validační RMSE", "epoch", "čas", f"RMSE {len(random_part)} uživ.",
+        header = (["nastavení", "argumenty", "validační RMSE", "kol", "čas", f"RMSE {len(random_part)} uživ.",
                    "MAE", "pořadí", "top 10 %"] + [f"{u}: {m}" for u in listed for m in ("RMSE", "pořadí")])
         with open(os.path.join(args.dir, "results.md"), "w") as f:
             f.write("| " + " | ".join(header) + " |\n|" + "---|" * len(header) + "\n")

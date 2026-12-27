@@ -6,11 +6,14 @@ are left out: they would rarely be recommended and they make the file and the pa
 
     python3 -m ml.publish --data ~/csfd-data --model model.npz --out web-model.bin
 
+Every vector is written as a float32 scale and an int8 for each number (number = int8 · scale), a quarter of the size of
+floats.
+
 Format: one line of JSON (the header, ending with a newline), then little-endian arrays in this order:
 film_ids uint32[films], film_bias float32[films], film_counts uint32[films], film_average float32[films] (the
 prediction for an average viewer), film_flags uint8[films] (1 = may be recommended, i.e. not a season, episode or
-music video), film_vectors float32[films × factors], user_ids uint32[users], user_counts uint32[users],
-user_vectors float32[users × factors].
+music video), film_vectors {float32 scale, int8[factors]}[films], user_ids uint32[users], user_counts uint32[users],
+user_vectors {float32 scale, int8[factors]}[users].
 """
 
 import argparse
@@ -24,6 +27,15 @@ from .data import load_films, load_ratings
 from .recommend import DEFAULT_EXCLUDED_KINDS
 
 
+def compact(vectors):
+    """Rows of a float32 scale and int8 numbers, as one structured array."""
+    scale = np.maximum(np.abs(vectors).max(1), 1e-9) / 127
+    rows = np.empty(len(vectors), np.dtype([("scale", "<f4"), ("numbers", "i1", (vectors.shape[1],))]))
+    rows["scale"] = scale
+    rows["numbers"] = np.rint(vectors / scale[:, None])
+    return rows
+
+
 def publish(model, films, user_counts, out, min_film_ratings, min_user_ratings, trained_at):
     keep = model["film_counts"] >= min_film_ratings
     average = (model["mean"] + model["user_bias"].mean() + model["film_bias"]
@@ -33,13 +45,16 @@ def publish(model, films, user_counts, out, min_film_ratings, min_user_ratings, 
     counts = user_counts.reindex(model["user_ids"]).fillna(0).to_numpy()
     keep_users = counts >= min_user_ratings
     header = {
-        "version": 1,
+        "version": 2,
         "factors": int(model["film_vectors"].shape[1]),
         "films": int(keep.sum()),
         "users": int(keep_users.sum()),
         "mean": float(model["mean"]),
         # The web computes tastes by fold-in, so it gets the fold-in regularisation.
         "reg": float(model["fold_in_reg"] if "fold_in_reg" in model else model["reg"]),
+        "reg_power": float(model.get("reg_power", 1)),
+        "bias_reg": float(model.get("bias_reg", 1e-3)),
+        "bias_prior": 0.5 if "reg_power" in model else 0.0,
         "validation_rmse": float(model["validation_rmse"]),
         "ratings": int(model["film_counts"].sum()),
         "trained_at": int(trained_at),
@@ -52,10 +67,10 @@ def publish(model, films, user_counts, out, min_film_ratings, min_user_ratings, 
                 (model["film_counts"][keep], "<u4"),
                 (average[keep], "<f4"),
                 (flags[keep], "u1"),
-                (model["film_vectors"][keep], "<f4"),
+                (compact(model["film_vectors"][keep]), None),
                 (model["user_ids"][keep_users], "<u4"),
                 (counts[keep_users], "<u4"),
-                (model["user_vectors"][keep_users], "<f4")):
+                (compact(model["user_vectors"][keep_users]), None)):
             f.write(np.ascontiguousarray(array, dtype=dtype).tobytes())
     os.replace(out + ".tmp", out)
     return header

@@ -1,8 +1,9 @@
-"""Trains a matrix factorisation model on the exported ratings.
+"""Trains a matrix factorisation model on the exported ratings (alternating least squares, on the processor).
 
 A rating is predicted as  mean + user bias + film bias + user vector · film vector.  The vectors are each user's and
 film's "taste"; users who rate alike end up with similar vectors. Part of the ratings is held out to measure the error
-(RMSE in stars) on ratings the model never saw.
+(RMSE in stars) on ratings the model never saw. Each iteration computes the best user vectors for the current film
+vectors and then the best film vectors for those; about 8 iterations are enough.
 
     python3 -m ml.train --data ~/csfd-data --out model.npz
 """
@@ -12,33 +13,72 @@ import math
 import os
 import time
 
+# Numba runs the threads; each of them solves its own small systems. Has to be set before numpy is imported.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+
+import numba
 import numpy as np
-import torch
 
 from .data import load_ratings
 
+BIAS_PRIOR = 0.5  # Pulls the bias of users and films with a few ratings towards zero, the average (also in fold_in).
 
-class Model(torch.nn.Module):
-    def __init__(self, users, films, factors, mean):
-        super().__init__()
-        self.mean = mean
-        self.user_vectors = torch.nn.Embedding(users, factors)
-        self.film_vectors = torch.nn.Embedding(films, factors)
-        self.user_bias = torch.nn.Embedding(users, 1)
-        self.film_bias = torch.nn.Embedding(films, 1)
-        for embedding in (self.user_vectors, self.film_vectors):
-            torch.nn.init.normal_(embedding.weight, std=0.01)
-        for embedding in (self.user_bias, self.film_bias):
-            torch.nn.init.zeros_(embedding.weight)
 
-    def forward(self, users, films):
-        p, q = self.user_vectors(users), self.film_vectors(films)
-        prediction = (self.mean + self.user_bias(users).squeeze(1) + self.film_bias(films).squeeze(1)
-                      + (p * q).sum(1))
-        # L2 on the rows used in this batch, so rarely seen users and films are pulled towards zero (the average).
-        penalty = (p.pow(2).sum(1) + q.pow(2).sum(1)).mean()
-        bias_penalty = (self.user_bias(users).pow(2) + self.film_bias(films).pow(2)).mean()
-        return prediction, penalty, bias_penalty
+@numba.njit(parallel=True, fastmath=True)
+def solve_rows(starts, columns, stars, vectors, biases, mean, reg, reg_power, bias_reg, out_vectors, out_biases):
+    """The best vector and bias of every row (user or film) for the given vectors and biases of the columns: least
+    squares with the regularisation reg · (number of the row's ratings)^reg_power."""
+    k = vectors.shape[1]
+    rows = len(starts) - 1
+    step = 7919  # A prime, so that every thread gets rows from everywhere, not one the most rated films.
+    while rows % step == 0:
+        step += 1
+    for position in numba.prange(rows):
+        row = (position * step) % rows
+        start, end = starts[row], starts[row + 1]
+        count = end - start
+        if count == 0:
+            continue
+        a = np.zeros((k + 1, k + 1), np.float32)
+        b = np.zeros(k + 1, np.float32)
+        block = min(1024, count)
+        x = np.empty((block, k + 1), np.float32)
+        target = np.empty(block, np.float32)
+        for first in range(start, end, block):
+            last = min(first + block, end)
+            for i in range(first, last):
+                column = columns[i]
+                x[i - first, :k] = vectors[column]
+                x[i - first, k] = 1
+                target[i - first] = stars[i] - mean - biases[column]
+            part = x[:last - first]
+            a += part.T @ part
+            b += part.T @ target[:last - first]
+        size = count ** reg_power
+        for i in range(k):
+            a[i, i] += reg * size
+        a[k, k] += bias_reg * size + BIAS_PRIOR
+        solution = np.linalg.solve(a.astype(np.float64), b.astype(np.float64))
+        out_vectors[row] = solution[:k]
+        out_biases[row] = solution[k]
+
+
+@numba.njit(parallel=True)
+def squared_error(users, films, stars, user_vectors, user_bias, film_vectors, film_bias, mean):
+    total = 0.0
+    for i in numba.prange(len(stars)):
+        prediction = mean + user_bias[users[i]] + film_bias[films[i]]
+        for j in range(user_vectors.shape[1]):
+            prediction += user_vectors[users[i], j] * film_vectors[films[i], j]
+        total += (min(5.0, max(0.0, prediction)) - stars[i]) ** 2
+    return total
+
+
+def grouped(rows, columns, stars, count):
+    """The ratings sorted by row: where each row starts, and the columns and stars in that order."""
+    order = np.argsort(rows, kind="stable")
+    return np.r_[0, np.cumsum(np.bincount(rows, minlength=count))], columns[order], stars[order]
 
 
 def index(values):
@@ -60,17 +100,6 @@ def filter_ratings(users, films, min_user_ratings, min_film_ratings):
     return keep
 
 
-def rmse(model, users, films, stars, batch):
-    model.eval()
-    total = 0.0
-    with torch.no_grad():
-        for start in range(0, len(stars), batch):
-            prediction, _, _ = model(users[start:start + batch], films[start:start + batch])
-            total += (prediction.clamp(0, 5) - stars[start:start + batch]).pow(2).sum().item()
-    model.train()
-    return math.sqrt(total / max(1, len(stars)))
-
-
 def print_baselines(mean, train_users, train_films, train_stars, test_users, test_films, test_stars, users, films,
                     shrink=5):
     """Errors of simple predictions to compare the model with. Averages are pulled towards the overall mean as if
@@ -90,27 +119,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--data", default=os.path.expanduser("~/csfd-data"), help="directory with the CSV export")
     parser.add_argument("--out", default="model.npz")
-    parser.add_argument("--factors", type=int, default=64, help="length of the taste vectors")
-    parser.add_argument("--epochs", type=int, default=30)
-    parser.add_argument("--batch", type=int, default=100_000)
-    parser.add_argument("--lr", type=float, default=0.005)
-    parser.add_argument("--reg", type=float, default=0.05, help="L2 regularisation of the vectors")
-    parser.add_argument("--bias-reg", type=float, default=0.01, help="L2 regularisation of the biases")
-    parser.add_argument("--fold-in-reg", type=float, default=0.15,
+    parser.add_argument("--factors", type=int, default=128, help="length of the taste vectors")
+    parser.add_argument("--iterations", type=int, default=12, help="at most; stops when the error stops improving")
+    parser.add_argument("--reg", type=float, default=0.6, help="regularisation of the vectors")
+    parser.add_argument("--reg-power", type=float, default=0.6,
+                        help="it grows with the number of ratings to this power (0 = same for everyone, 1 = "
+                             "proportionally)")
+    parser.add_argument("--bias-reg", type=float, default=0.001, help="regularisation of the biases")
+    parser.add_argument("--fold-in-reg", type=float, default=0.5,
                         help="regularisation when a user's taste is computed from their ratings (ml.recommend, the "
                              "web), as a share of --reg")
     parser.add_argument("--holdout", type=float, default=0.05, help="share of ratings held out for validation")
     parser.add_argument("--min-user-ratings", type=int, default=5)
     parser.add_argument("--min-film-ratings", type=int, default=5)
-    parser.add_argument("--patience", type=int, default=3, help="stop after this many epochs without improvement")
     parser.add_argument("--exclude-users", default="",
                         help="leave out these users' ratings (comma separated IDs), to test the model on them fairly "
                              "with ml.evaluate")
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args()
 
-    torch.manual_seed(args.seed)
     started = time.time()
     ratings = load_ratings(args.data)
     print(f"Loaded {len(ratings):,} ratings in {time.time() - started:.0f} s")
@@ -127,53 +154,53 @@ def main():
     kept_users, users = index(users)
     kept_films, films = index(films)
     user_ids, film_ids = user_ids[kept_users], film_ids[kept_films]
-    print(f"Training on {len(stars):,} ratings, {len(user_ids):,} users, {len(film_ids):,} films, device {args.device}")
+    print(f"Training on {len(stars):,} ratings, {len(user_ids):,} users, {len(film_ids):,} films")
 
     rng = np.random.default_rng(args.seed)
     held_out = rng.random(len(stars)) < args.holdout
-    device = torch.device(args.device)
-    to_tensor = lambda a: torch.from_numpy(a).to(device)
-    train_users, train_films, train_stars = (to_tensor(a[~held_out]) for a in (users, films, stars))
-    test_users, test_films, test_stars = (to_tensor(a[held_out]) for a in (users, films, stars))
-
-    mean = float(train_stars.mean())
-    print_baselines(mean, users[~held_out], films[~held_out], stars[~held_out], users[held_out], films[held_out],
-                    stars[held_out], len(user_ids), len(film_ids))
-    model = Model(len(user_ids), len(film_ids), args.factors, mean).to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
-
-    best, best_state, stale = float("inf"), None, 0
-    for epoch in range(1, args.epochs + 1):
-        order = torch.randperm(len(train_stars), device=device)
-        for start in range(0, len(order), args.batch):
-            batch = order[start:start + args.batch]
-            prediction, penalty, bias_penalty = model(train_users[batch], train_films[batch])
-            loss = (prediction - train_stars[batch]).pow(2).mean() + args.reg * penalty + args.bias_reg * bias_penalty
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
-        error = rmse(model, test_users, test_films, test_stars, args.batch * 10)
-        print(f"Epoch {epoch}: validation RMSE {error:.4f} ({time.time() - started:.0f} s)")
-        if error < best - 1e-4:
-            best, stale = error, 0
-            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-        else:
-            stale += 1
-            if stale >= args.patience:
-                break
-
+    test = users[held_out], films[held_out], stars[held_out]
     film_counts = np.bincount(films, minlength=len(film_ids))
+    users, films, stars = users[~held_out], films[~held_out], stars[~held_out]
+    mean = np.float32(stars.mean())
+    print_baselines(mean, users, films, stars, *test, len(user_ids), len(film_ids))
+    by_user = grouped(users, films, stars, len(user_ids))
+    by_film = grouped(films, users, stars, len(film_ids))
+    del users, films, stars, held_out
+
+    user_vectors, user_bias = np.zeros((len(user_ids), args.factors), np.float32), np.zeros(len(user_ids), np.float32)
+    film_vectors = rng.normal(0, 0.1, (len(film_ids), args.factors)).astype(np.float32)
+    counts = np.diff(by_film[0])
+    film_bias = np.zeros(len(film_ids), np.float32)
+    rated = counts > 0
+    film_bias[rated] = ((np.add.reduceat(by_film[2], by_film[0][:-1][rated]) - mean * counts[rated])
+                        / (counts[rated] + 5))
+    regularisation = np.float32(args.reg), args.reg_power, np.float32(args.bias_reg)
+    best, best_state = float("inf"), None
+    for iteration in range(1, args.iterations + 1):
+        solve_rows(*by_user, film_vectors, film_bias, mean, *regularisation, user_vectors, user_bias)
+        solve_rows(*by_film, user_vectors, user_bias, mean, *regularisation, film_vectors, film_bias)
+        error = math.sqrt(squared_error(*test, user_vectors, user_bias, film_vectors, film_bias, mean)
+                          / max(1, len(test[2])))
+        print(f"Iteration {iteration}: validation RMSE {error:.4f} ({time.time() - started:.0f} s)", flush=True)
+        if error > best - 2e-4:
+            break
+        best = error
+        best_state = [a.copy() for a in (user_vectors, user_bias, film_vectors, film_bias)]
+    user_vectors, user_bias, film_vectors, film_bias = best_state
+
     np.savez_compressed(
         args.out,
         mean=np.float32(mean),
         reg=np.float32(args.reg),
+        reg_power=np.float32(args.reg_power),
+        bias_reg=np.float32(args.bias_reg),
         fold_in_reg=np.float32(args.reg * args.fold_in_reg),
         user_ids=user_ids,
-        user_vectors=best_state["user_vectors.weight"].numpy(),
-        user_bias=best_state["user_bias.weight"].numpy()[:, 0],
+        user_vectors=user_vectors,
+        user_bias=user_bias,
         film_ids=film_ids,
-        film_vectors=best_state["film_vectors.weight"].numpy(),
-        film_bias=best_state["film_bias.weight"].numpy()[:, 0],
+        film_vectors=film_vectors,
+        film_bias=film_bias,
         film_counts=film_counts.astype(np.int32),
         validation_rmse=np.float32(best),
     )
