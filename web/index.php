@@ -17,6 +17,7 @@ switch ($view)
   case 'film': film_page($id, $offset); break;
   case 'search': search_page(trim($_GET['q'] ?? '')); break;
   case 'series': series_page($offset); break;
+  case 'extension': extension_page(); break;
   default: overview_page();
 }
 footer_html();
@@ -523,6 +524,23 @@ function title_search(string $q, string $like): array
     return ['s.title LIKE ?', [$like]];
   return ['MATCH(s.title) AGAINST(? IN BOOLEAN MODE) AND s.title LIKE ?',
           [implode(' ', array_map(fn($w) => "+$w*", $words[0])), $like]];
+}
+
+function extension_page(): void
+{
+  header_html('Rozšíření do Firefoxu');
+  ?>
+  <p>Na ČSFD ti u každého filmu, který umíme odhadnout, ukáže, na kolik procent by se ti nejspíš líbil.</p>
+  <p><a class="install" href="odhady.xpi">Přidat do Firefoxu</a></p>
+  <ol>
+    <li>Klikni na tlačítko a potvrď instalaci.</li>
+    <li>Otevře se záložka, kde zadáš svoje jméno na ČSFD a klikneš na <b>Uložit</b>.</li>
+    <li>Na dotaz Firefoxu povol přístup ke stránkám ČSFD.</li>
+  </ol>
+  <p>Potřebuješ mít na ČSFD ohodnocených aspoň deset známějších filmů a Firefox 142 nebo novější. Nové verze se instalují samy.</p>
+  <p class="note">Rozšíření si pamatuje jen zadaného uživatele. Pro každou stránku ČSFD pošle tomuto webu jeho ID a ID filmů,
+    které na ní jsou, a dostane zpátky odhady. <a href="https://github.com/kovarex/csfd-recommender/tree/master/extension">Zdrojový kód</a></p>
+  <?php
 }
 
 /**

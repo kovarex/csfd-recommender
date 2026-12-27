@@ -225,6 +225,9 @@ function user_link(array $row): string
   return '<a href="' . h(url(['view' => 'user', 'id' => $row['user_id']])) . '">' . h($row['name'] ?? '#' . $row['user_id']) . '</a>';
 }
 
+// The browser extension signed by Mozilla, see publish-extension.py.
+const EXTENSION = __DIR__ . '/odhady.xpi';
+
 function header_html(string $title): void
 {
   ?><!doctype html>
@@ -241,6 +244,8 @@ function header_html(string $title): void
   <a href="?">Přehled</a>
   <a href="?view=users">Uživatelé</a>
   <a href="?view=films">Filmy</a>
+  <?php if (is_file(EXTENSION)): ?><a href="?view=extension">Rozšíření</a><?php endif ?>
+
   <form><input type="hidden" name="view" value="search"><input name="q" placeholder="Hledat film nebo uživatele" value="<?= h($_GET['q'] ?? '') ?>"></form>
 </nav>
 <main>

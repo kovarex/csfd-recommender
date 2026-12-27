@@ -111,14 +111,14 @@ Every page asks `web/predictions.php` for the films on it.
 Installing: open `chrome://extensions`, turn on *Developer mode*, click *Load unpacked* and choose the `extension`
 folder. After `git pull`, click the reload arrow on the extension's card there.
 
-Firefox keeps an unsigned extension only until it is closed (`about:debugging`), except for Arch Linux's own `firefox`
-package, which is built to accept unsigned extensions installed for the whole system. There, and after every change:
+Firefox installs only extensions signed by Mozilla (an unsigned one stays until Firefox is closed). They are signed as
+*unlisted*, which means they aren't in Mozilla's store, and offered on the page *Rozšíření* of the web. A new version:
 
-    cd extension && python3 -m zipfile -c /tmp/odhady.xpi * &&
-      sudo install -Dm644 /tmp/odhady.xpi /usr/lib/firefox/browser/extensions/odhady@csfd-recommender.com.xpi
-
-Then restart Firefox. It asks once for access to ČSFD when the user is saved. Firefox takes a changed extension only when
-the `version` in `manifest.json` is higher. Other Firefoxes need it signed by Mozilla.
+1. Raise `version` in `extension/manifest.json`.
+2. Sign it with a key from <https://addons.mozilla.org/developers/addon/api/key/>, given in the environment variables
+   `WEB_EXT_API_KEY` and `WEB_EXT_API_SECRET`: `npx web-ext sign --channel unlisted --source-dir extension`
+3. `python3 publish-extension.py <the signed .xpi>`, commit and push. Installed extensions update themselves
+   (`web/odhady-updates.json`).
 
 ## Tests
 
