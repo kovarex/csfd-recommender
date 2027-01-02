@@ -9,15 +9,20 @@
 # A step that dies (killed by NFS, crashed) is written to the log and to the overview page, and the task still ends
 # with 0: the next run continues where it stopped, so NFS needn't mail "exited with no output and return code -1".
 # The end of the log is copied to log.txt next to the published export (secrets/csfd-export.md), readable without SSH.
-START=$(date +%s)
-cd "$(dirname "$0")" || exit 1
-mkdir -p "$HOME/logs"
-LOG="$HOME/logs/csfd-crawl.log"
-export PYTHONFAULTHANDLER=1
 # Everything the task writes goes to the log, the shell's own messages too (such as "Killed" when a command is
 # killed by NFS): NFS mails any output of a scheduled task, and problems are shown on the overview page instead.
+# This comes first and starts no process: when the site has too many of them, already the first command ends the shell
+# with "Cannot fork" (2 Jan 2027, a mail every 15 minutes). The trap writes it to the log and ends with 0.
+LOG="$HOME/logs/csfd-crawl.log"
+[ -d "$HOME/logs" ] || mkdir -p "$HOME/logs"
 exec >> "$LOG" 2>&1
+FINISHED=
+trap 'STATUS=$?; [ -n "$FINISHED" ] || echo "task ended early with status $STATUS, the next run continues"; exit 0' EXIT
+START=$(date +%s)
+cd "${0%/*}" || exit 1
+export PYTHONFAULTHANDLER=1
 echo "$(date) task start (pid $$; limits: cpu $(ulimit -t) s, memory $(ulimit -v), data $(ulimit -d))"
+timeout 40 python3 -m csfd.server_report
 python3 -m csfd.crawl publish-log "$LOG"
 # Only master: the branch "model" holds a model of 90 MB, taken below when it is new.
 # GitHub sometimes doesn't answer: git waited 5 minutes on 18 Dec 2026.
@@ -67,6 +72,7 @@ limit 240 python3 -m csfd.crawl publish-export --max-age-hours 168 --seconds 150
 LEFT=$(( ${CSFD_MINUTES:-9} * 60 - $(date +%s) + START ))
 if [ "$LEFT" -lt 60 ]; then
   echo "$(date) no time left for scraping after the preparation steps; task end" >> "$LOG"
+  FINISHED=yes
   exit 0
 fi
 # Not exec: so the shell sees how the scraping ended.
@@ -75,4 +81,5 @@ python3 -m csfd.crawl run --minutes "$(( LEFT / 60 ))" --rate "${CSFD_RATE:-5}" 
 STATUS=$?
 [ "$STATUS" -gt 128 ] && died run $((STATUS - 128)) $(( $(date +%s) - STEP_START ))
 echo "$(date) task end (scraping exit status $STATUS)" >> "$LOG"
+FINISHED=yes
 exit 0

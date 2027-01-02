@@ -1,0 +1,4 @@
+# Every user and film has a page that takes seconds to compute, so search engines and AI crawlers would only load the
+# server; the pages are marked noindex anyway.
+User-agent: *
+Disallow: /
